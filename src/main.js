@@ -501,6 +501,10 @@ document.querySelectorAll('.mood-option').forEach((button) => button.addEventLis
   if (button.dataset.mood === 'Tight') setStatus('You reported feeling tight. Consider resting; don’t push through discomfort.', 'warning');
 }));
 $('.today-label').textContent = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+document.querySelectorAll('.nav-link').forEach((link) => link.addEventListener('click', () => {
+  document.querySelectorAll('.nav-link').forEach((item) => item.classList.remove('active'));
+  link.classList.add('active');
+}));
 window.addEventListener('beforeunload', stopCamera);
 initializeClerk().catch((error) => {
   console.error(error);
@@ -539,6 +543,8 @@ function renderKinematicReport(pred, metrics, sourceLabel) {
   $('#repMetric').textContent = String(metrics.reps);
 
   $('#kinematicReportPanel').hidden = false;
+  $('#downloadReportBtn').hidden = false;
+  if ($('#videoAnalysisHint')) $('#videoAnalysisHint').hidden = true;
   $('#reportTitle').textContent = sourceLabel;
   $('#reportExercise').textContent = `${pred.displayName} (${Math.round(pred.confidence * 100)}%)`;
   $('#reportReps').textContent = String(metrics.reps);
