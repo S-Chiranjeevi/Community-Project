@@ -1,14 +1,273 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="theme-color" content="#f7f8f4" />
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" /><meta name="theme-color" content="#f7f8f4" />
+  <meta name="description" content="Privacy-first movement guidance and on-device biomechanical analysis with RehabRise." />
+  <meta name="mobile-web-app-capable" content="yes" /><meta name="apple-mobile-web-app-capable" content="yes" /><meta name="apple-mobile-web-app-status-bar-style" content="default" /><meta name="apple-mobile-web-app-title" content="RehabRise" />
+  <link rel="manifest" href="/manifest.webmanifest" /><link rel="icon" href="/icons/icon.svg" type="image/svg+xml" /><link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
   <title>RehabRise — Move with confidence</title>
   <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet"><link rel="stylesheet" href="/styles.css" />
 </head>
-<body class="auth-required"><div class="app-shell">
-  <aside class="sidebar"><a class="brand" href="#home"><span class="brand-mark"><svg viewBox="0 0 40 40"><path d="M8 21h7l4-10 6 19 4-9h4"/></svg></span><span>rehab<span class="brand-light">rise</span></span></a><div class="side-label">YOUR SPACE</div><nav class="main-nav"><a class="nav-link active" href="#home"><span class="nav-icon">⌂</span>Overview</a><a class="nav-link" href="#profile"><span class="nav-icon">◎</span>My profile</a><a class="nav-link" href="#session"><span class="nav-icon">▦</span>Live session</a><a class="nav-link" href="#video-analysis"><span class="nav-icon">⇪</span>Video analysis</a><a class="nav-link" href="#recommendations"><span class="nav-icon">↗</span>My suggestions</a></nav><div class="side-spacer"></div><div class="therapist-card"><div class="therapist-icon">✳</div><div><strong>Care that meets you</strong><p>Small steps, at your pace.</p></div></div><div class="profile-button" id="userButton"><span class="avatar">?</span><span><strong>Guest</strong><small>Sign in to save your profile</small></span></div></aside>
-  <main id="home" class="main-content"><header class="topbar"><div class="mobile-brand"><span class="brand-mark"><svg viewBox="0 0 40 40"><path d="M8 21h7l4-10 6 19 4-9h4"/></svg></span>rehabrise</div><div class="breadcrumb" id="breadcrumb">Your space <span>/</span> Overview</div><div class="top-actions"><span class="today-label"></span><button class="help-button" id="authButton">Sign in / Sign up</button></div></header>
+<body class="landing-active">
+  <div id="landingPage" class="landing-page">
+    <header class="lp-nav">
+      <div class="lp-nav-inner">
+        <a class="lp-brand" href="#landingTop">
+          <span class="brand-mark"><svg viewBox="0 0 40 40"><path d="M8 21h7l4-10 6 19 4-9h4"/></svg></span>
+          <span>rehab<span class="brand-light">rise</span></span>
+        </a>
+        <nav class="lp-links" aria-label="Landing navigation">
+          <a href="#three-joints">3D Joint Studio</a>
+          <a href="#lp-features">Features</a>
+          <a href="#lp-exercises">Exercises</a>
+          <a href="#lp-privacy">Privacy &amp; Safety</a>
+        </nav>
+        <div class="lp-nav-actions">
+          <button type="button" class="lp-btn-soft install-app-button" id="lpInstallBtn">Install app</button>
+          <button type="button" class="lp-btn-ghost" id="lpSignInBtn">Sign in</button>
+          <button type="button" class="lp-btn-primary" id="lpGetStartedBtn">Get started <span>→</span></button>
+        </div>
+      </div>
+    </header>
+
+    <main id="landingTop">
+      <section class="lp-hero">
+        <div class="lp-container lp-hero-grid">
+          <div>
+            <span class="lp-kicker"><span class="lp-kicker-dot"></span> ON-DEVICE 3D POSE · CONSENT-GATED AI</span>
+            <h1>Recovery guidance that <span class="lp-accent">moves with you.</span></h1>
+            <p class="lp-hero-sub">
+              RehabRise brings together real-time MediaPipe 3D pose landmarks, Physio-Vision kinematic video analysis, and safety-filtered Gemini exercise suggestions — all while keeping every camera frame strictly on your device.
+            </p>
+            <div class="lp-hero-ctas">
+              <button type="button" class="lp-btn-primary lp-btn-large" id="lpHeroStartBtn">Start Guided Session <span>→</span></button>
+              <button type="button" class="lp-btn-soft" id="lpPreviewLabBtn">Try On-Device Pose &amp; Video Lab</button>
+            </div>
+            <div class="lp-trust-strip">
+              <div class="lp-trust-item"><strong>33</strong><span>3D Pose Landmarks</span></div>
+              <div class="lp-trust-item"><strong>100%</strong><span>On-Device Video</span></div>
+              <div class="lp-trust-item"><strong>4</strong><span>Classified Exercises</span></div>
+              <div class="lp-trust-item"><strong>Clerk</strong><span>Private Metadata</span></div>
+            </div>
+          </div>
+
+          <div class="lp-stage-card" aria-label="Interactive 3D Biomechanical Rig">
+            <div class="lp-stage-top">
+              <div class="lp-stage-badge"><span class="dot"></span><span>THREE.JS 3D KINEMATIC RIG</span></div>
+              <div class="lp-stage-toggles">
+                <button type="button" class="lp-chip-toggle" id="lpXRayBtn" aria-pressed="false">X-Ray Vectors</button>
+                <button type="button" class="lp-chip-toggle" id="lpPause3DBtn" aria-pressed="false">Pause</button>
+              </div>
+            </div>
+
+            <div class="lp-canvas-wrap">
+              <canvas id="heroThreeCanvas"></canvas>
+              <div class="lp-telemetry-hud">
+                <div class="lp-hud-pill">
+                  <span id="lpHudAngleLabel">Knee Angle</span>
+                  <strong id="lpHudAngleVal">175°</strong>
+                </div>
+                <div class="lp-hud-pill">
+                  <span>Symmetry</span>
+                  <strong id="lpHudSymmetry">97%</strong>
+                </div>
+              </div>
+              <span class="lp-drag-hint">Drag to orbit 3D figure · Switch exercise below</span>
+            </div>
+
+            <div class="lp-exercise-switcher" role="group" aria-label="Select 3D exercise animation">
+              <button type="button" class="lp-ex-btn active" data-hero-ex="squat">Squat</button>
+              <button type="button" class="lp-ex-btn" data-hero-ex="forward_lunge">Forward Lunge</button>
+              <button type="button" class="lp-ex-btn" data-hero-ex="single_leg_balance">Balance</button>
+              <button type="button" class="lp-ex-btn" data-hero-ex="wall_walk">Wall Walk</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="three-joints" class="lp-section">
+        <div class="lp-container">
+          <div class="lp-section-head">
+            <span class="lp-kicker"><span class="lp-kicker-dot"></span> INTERACTIVE 3D GONIOMETER</span>
+            <h2>Explore joint angles before you move.</h2>
+            <p>Inspect how RehabRise estimates range of motion across key physiotherapy joints. Drag the angle slider or test safe recovery presets in 3D.</p>
+          </div>
+
+          <div class="lp-joint-studio">
+            <div>
+              <div class="lp-joint-tabs" role="group" aria-label="Select joint to inspect">
+                <button type="button" class="lp-joint-tab active" data-joint-mode="knee">Knee Flexion</button>
+                <button type="button" class="lp-joint-tab" data-joint-mode="shoulder">Shoulder Elevation</button>
+                <button type="button" class="lp-joint-tab" data-joint-mode="neck">Cervical Rotation</button>
+              </div>
+
+              <div class="lp-joint-readout">
+                <strong id="lpJointDegDisplay">75°</strong>
+                <span id="lpJointZoneBadge">Comfortable ROM</span>
+              </div>
+
+              <input type="range" id="lpJointSlider" class="lp-angle-slider" min="0" max="140" value="75" aria-label="Joint angle in degrees" />
+
+              <div class="lp-preset-row">
+                <button type="button" class="lp-preset-btn" data-preset="rest">Rest (15°)</button>
+                <button type="button" class="lp-preset-btn" data-preset="gentle">Gentle (60°)</button>
+                <button type="button" class="lp-preset-btn" data-preset="target">Target ROM (115°)</button>
+              </div>
+
+              <div class="lp-joint-note" id="lpJointNote">
+                <strong>Knee Flexion (Squat &amp; Forward Lunge):</strong> Measures hip–knee–ankle vector angle across frames. Rep counting tracks smooth flexion and extension without requiring deep pain-provoking bends.
+              </div>
+            </div>
+
+            <div class="lp-joint-canvas-box">
+              <canvas id="jointShowcaseCanvas"></canvas>
+              <span class="lp-joint-canvas-label" id="lpJointCanvasLabel">3D Knee Goniometer · Move cursor to tilt</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section id="lp-features" class="lp-section">
+        <div class="lp-container">
+          <div class="lp-section-head">
+            <span class="lp-kicker"><span class="lp-kicker-dot"></span> COMPLETE WORKFLOW</span>
+            <h2>Built for calm, private recovery sessions.</h2>
+            <p>Everything from movement profiling to biomechanical video analysis and downloadable HTML summaries — organized into one quiet space.</p>
+          </div>
+
+          <div class="lp-bento">
+            <article class="lp-bento-card lp-span-7">
+              <div class="lp-bento-icon">🩺</div>
+              <h3>Physio-Vision Video &amp; Live Kinematics</h3>
+              <p>Upload any <code>.mp4</code>, <code>.mov</code>, or <code>.webm</code> clip or switch on your webcam. MediaPipe Pose Landmarker extracts 33 body keypoints and feeds a 30-dimensional spatio-temporal feature vector into our browser-ported Random Forest classifier.</p>
+              <div class="lp-tag-row">
+                <span class="lp-tag">30-D Feature Vector</span>
+                <span class="lp-tag">ROM &amp; Rep Counter</span>
+                <span class="lp-tag">Bilateral Symmetry %</span>
+                <span class="lp-tag">Jerk Smoothness Score</span>
+                <span class="lp-tag">HTML Report Export</span>
+              </div>
+            </article>
+
+            <article class="lp-bento-card lp-span-5">
+              <div class="lp-bento-icon">🎯</div>
+              <h3>Real-Time Live Movement Cues</h3>
+              <p>Seated arm raises, gentle shoulder lifts, and cervical head turns run directly on-device with wide hysteresis bands so comfortable partial ranges still count cleanly.</p>
+              <div class="lp-tag-row">
+                <span class="lp-tag">3D World Landmarks</span>
+                <span class="lp-tag">GPU + CPU Fallback</span>
+              </div>
+            </article>
+
+            <article class="lp-bento-card lp-span-6">
+              <div class="lp-bento-icon">🔐</div>
+              <h3>Clerk Private Movement Vault</h3>
+              <p>Your goals, affected joints, injury notes, surgery status, and comfort levels stay inside your signed-in Clerk <code>privateMetadata</code> — never exposed in public client storage.</p>
+              <div class="lp-tag-row">
+                <span class="lp-tag">8 Joint Regions</span>
+                <span class="lp-tag">Daily Mood Check-In</span>
+              </div>
+            </article>
+
+            <article class="lp-bento-card lp-span-6">
+              <div class="lp-bento-icon">🛡️</div>
+              <h3>Consent-Gated Gemini Suggestions</h3>
+              <p>Before Gemini sees anything, affected regions are filtered out of a small allow-listed gentle catalog, and moderate/severe discomfort or recent surgery triggers a clinician review response.</p>
+              <div class="lp-tag-row">
+                <span class="lp-tag">Explicit Consent Box</span>
+                <span class="lp-tag">Clinician Guardrail</span>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="lp-exercises" class="lp-section">
+        <div class="lp-container">
+          <div class="lp-section-head">
+            <span class="lp-kicker"><span class="lp-kicker-dot"></span> AUTO-CLASSIFIED MOVEMENTS</span>
+            <h2>Four core exercises tracked automatically.</h2>
+            <p>Click any movement card below to preview its 3D kinematic motion in the hero rig above.</p>
+          </div>
+
+          <div class="lp-ex-grid">
+            <button type="button" class="lp-ex-card active" data-sync-ex="squat">
+              <span class="lp-ex-num">01 · LOWER BODY</span>
+              <h4>Squat</h4>
+              <p>Tracks bilateral knee &amp; hip flexion, spine inclination, and left/right symmetry across repetitions.</p>
+              <span class="lp-ex-meta">Primary: Knee ROM · Reps &lt;125° → &gt;155°</span>
+            </button>
+            <button type="button" class="lp-ex-card" data-sync-ex="forward_lunge">
+              <span class="lp-ex-num">02 · SPLIT STANCE</span>
+              <h4>Forward Lunge</h4>
+              <p>Captures unilateral knee depth, knee-to-hip motion ratio, and trunk posture during alternating steps.</p>
+              <span class="lp-ex-meta">Primary: Lead Knee ROM · Reps &lt;120°</span>
+            </button>
+            <button type="button" class="lp-ex-card" data-sync-ex="single_leg_balance">
+              <span class="lp-ex-num">03 · STABILITY</span>
+              <h4>Single-Leg Balance</h4>
+              <p>Quantifies hip center X/Y postural sway, hip symmetry, and steadiness during a stork stand hold.</p>
+              <span class="lp-ex-meta">Primary: Hip ROM &amp; Sway Control</span>
+            </button>
+            <button type="button" class="lp-ex-card" data-sync-ex="wall_walk">
+              <span class="lp-ex-num">04 · OVERHEAD</span>
+              <h4>Wall Walk / Reach</h4>
+              <p>Measures shoulder flexion elevation, wrist-above-shoulder ratio, and angular velocity smoothness.</p>
+              <span class="lp-ex-meta">Primary: Shoulder ROM · &gt;120° → &lt;60°</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section id="lp-privacy" class="lp-section">
+        <div class="lp-container">
+          <div class="lp-privacy-band">
+            <div class="lp-privacy-card edge">
+              <h3>◈ Privacy by Architecture</h3>
+              <ul>
+                <li><strong>Zero server video uploads:</strong> Live webcam and uploaded MP4/MOV/WebM frames never leave your browser tab.</li>
+                <li><strong>Explicit AI consent:</strong> Profile data is only sent to Google Gemini after you check the consent box on each request.</li>
+                <li><strong>Private metadata storage:</strong> Movement profiles live in Clerk private metadata rather than public client storage.</li>
+              </ul>
+            </div>
+            <div class="lp-privacy-card safety">
+              <h3>⚠ Student Prototype &amp; Medical Disclaimer</h3>
+              <ul>
+                <li><strong>Not a medical device:</strong> Suggestions and pose estimates are experimental and have not been clinically validated.</li>
+                <li><strong>Always consult a clinician:</strong> Not a substitute for assessment or supervision by a licensed physiotherapist.</li>
+                <li><strong>Use fictional demo data:</strong> Do not enter real patient records for class demonstrations.</li>
+              </ul>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="lp-section">
+        <div class="lp-container">
+          <div class="lp-cta-banner">
+            <div>
+              <h2>Ready to test your movement session?</h2>
+              <p>Sign in with Clerk to save your profile and unlock Gemini suggestions, or open the on-device pose and video analysis lab immediately.</p>
+            </div>
+            <div class="lp-nav-actions">
+              <button type="button" class="lp-btn-primary lp-btn-large" id="lpFooterStartBtn">Sign in / Create Account <span>→</span></button>
+              <button type="button" class="lp-btn-ghost" id="lpFooterLabBtn">Open Pose Lab</button>
+            </div>
+          </div>
+
+          <footer class="lp-footer">
+            <span>RehabRise · Joints-and-Giggles · Built with MediaPipe, Three.js, Clerk &amp; Gemini</span>
+            <span><a href="https://github.com/S-Chiranjeevi/Joints-and-Giggles" target="_blank" rel="noreferrer">GitHub Repository</a> · Student prototype · Not medical advice</span>
+          </footer>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="app-shell">
+  <aside class="sidebar"><a class="brand" href="#home"><span class="brand-mark"><svg viewBox="0 0 40 40"><path d="M8 21h7l4-10 6 19 4-9h4"/></svg></span><span>rehab<span class="brand-light">rise</span></span></a><div class="side-label">YOUR SPACE</div><nav class="main-nav"><a class="nav-link active" href="#home"><span class="nav-icon">⌂</span>Overview</a><a class="nav-link" href="#profile"><span class="nav-icon">◎</span>My profile</a><a class="nav-link" href="#session"><span class="nav-icon">▦</span>Live session</a><a class="nav-link" href="#video-analysis"><span class="nav-icon">⇪</span>Video analysis</a><a class="nav-link" href="#recommendations"><span class="nav-icon">↗</span>My suggestions</a></nav><div class="side-spacer"></div><button type="button" class="nav-link" id="backToLandingBtn" style="border:0;background:transparent;width:100%;cursor:pointer;margin-bottom:8px;text-align:left"><span class="nav-icon">◈</span>3D Overview</button><div class="therapist-card"><div class="therapist-icon">✳</div><div><strong>Care that meets you</strong><p>Small steps, at your pace.</p></div></div><div class="profile-button" id="userButton"><span class="avatar">?</span><span><strong>Guest</strong><small>Sign in to save your profile</small></span></div></aside>
+  <main id="home" class="main-content"><header class="topbar"><div class="mobile-brand"><span class="brand-mark"><svg viewBox="0 0 40 40"><path d="M8 21h7l4-10 6 19 4-9h4"/></svg></span>rehabrise</div><div class="breadcrumb" id="breadcrumb">Your space <span>/</span> Overview</div><div class="top-actions"><span class="today-label"></span><button type="button" class="help-button install-app-button" id="installAppBtn">Install app</button><button class="help-button" id="authButton">Sign in / Sign up</button></div></header>
     <section class="welcome-row"><div><p class="eyebrow">YOUR RECOVERY, YOUR PACE</p><h1>Move with confidence <span class="wave">✳</span></h1><p class="welcome-copy">Personalized suggestions and gentle movement cues, at your pace.</p></div><div class="streak-chip"><span class="streak-icon">✦</span><span><strong>Small steps count</strong><small>Your recovery, your pace</small></span></div></section>
 
     <section id="profile" class="profile-panel"><div class="card-heading"><div><p class="eyebrow">YOUR MOVEMENT PROFILE</p><h3>Tell us about your movement needs</h3></div><span class="secure-chip">Private profile</span></div><p class="profile-intro">Your name and email come from your Clerk account. Complete this profile with your goals, areas to protect, injury history, and current comfort level. Use fictional details for this student demo. Details are saved privately to your Clerk account.</p><div id="signInNotice" class="notice">Sign in to save your profile and get personalized suggestions. For this student demo, use fictional details only.</div><form id="profileForm" class="profile-form" hidden>
@@ -23,7 +282,7 @@
       <article class="session-card" id="session"><div class="session-heading"><div><div class="pill"><span class="status-dot"></span> LIVE MOVEMENT SESSION</div><h2>Move at your pace</h2><p>On-device 3D pose + deep learning form recognition &amp; coaching.</p></div><span class="session-art"><b>✳</b></span></div><div class="session-body"><div class="session-bottom session-control"><span id="cameraStatus">Camera is off</span><div class="session-actions"><button class="primary-button" id="cameraButton"><span>⌾</span> Start camera</button><label class="upload-button" id="uploadButtonLabel"><input type="file" id="videoUpload" accept="video/mp4,video/quicktime,video/webm,video/*" hidden /><span>⇪</span> Upload video</label></div></div><p class="privacy-note"><span>◈</span> Video stays on this device. AI form scores are experimental movement cues, not clinical advice.</p><div class="live-feedback" id="liveFeedback"><span class="feedback-dot"></span><span>Turn on the camera or upload a video to begin. Auto-detect recognizes basic exercises and guides your form locally.</span></div><ul class="form-cues" id="formCues" hidden></ul><div class="metric-row joint-metrics"><span id="poseMetricCell">Pose view <b id="visibilityMetric">—</b></span><span id="detectedMetricCell">Detected <b id="detectedMetric">—</b></span><span id="formMetricCell">Form score <b id="formMetric">—</b></span><span id="angleMetricCell">Joint angle <b id="angleMetric">—</b></span><span id="repMetricCell">Reps <b id="repMetric">0</b></span></div><div class="exercise-select"><label for="liveExercise">Movement mode</label><select id="liveExercise"><option value="auto">Auto-detect exercise (AI)</option><option value="shoulder_flexion">Front arm raise (Shoulder flexion)</option><option value="shoulder_abduction">Lateral arm raise (One or both arms)</option><option value="bilateral_front_raise">Two-arm front raise</option><option value="shoulder_scaption">Shoulder scaption raise</option><option value="shoulder_press">Overhead shoulder press</option><option value="elbow_flexion">Bicep curl (One or both arms)</option><option value="tricep_extensions">Overhead tricep extension</option><option value="arm_vw">Overhead V-to-W raise</option><option value="shoulder_extension">Shoulder extension</option><option value="shoulder_rotation">Shoulder rotation</option><option value="dumbbell_rows">Bent-over row</option><option value="squat">Bodyweight squat</option><option value="forward_lunge">Forward lunge</option><option value="side_lunge">Side lunge</option><option value="sit_to_stand">Sit-to-stand</option><option value="push_up">Push-up (Wall, table, or floor)</option><option value="situps">Sit-up / core crunch</option><option value="jumping_jacks">Jumping jacks</option><option value="leg_abduction">Standing leg abduction</option><option value="side_tap">Lateral side tap</option><option value="high_knee_march">High-knee march</option><option value="straight_leg_raise">Straight leg raise</option><option value="shoulder-rolls">Gentle shoulder lifts</option><option value="neck-range">Gentle head turns</option></select></div></div></article>
       <article class="coach-card"><div class="coach-top"><span class="coach-spark">✳</span><span class="coach-label">ON DEVICE POSE VIEW</span></div><div class="coach-visual" id="coachVisual"><div class="camera-placeholder" id="cameraPlaceholder"><div class="camera-orbit orbit-one"></div><div class="camera-orbit orbit-two"></div><div class="person-illustration"><span class="person-head"></span><span class="person-body"></span><span class="person-arm arm-left"></span><span class="person-arm arm-right"></span><span class="person-leg leg-left"></span><span class="person-leg leg-right"></span></div><span class="camera-caption">Your camera or uploaded video appears here</span></div><video id="cameraVideo" autoplay muted playsinline hidden></video><canvas id="poseCanvas"></canvas><div class="pose-badge" id="poseBadge"><span class="pulse-dot"></span><span>Camera off</span></div></div><div class="coach-footer"><div><strong>Real-time AI form coaching</strong><p>On-device 3D pose + ONNX model recognizes exercises and highlights form adjustments.</p></div></div></article>
 
-      <article class="kinematic-report" id="video-analysis"><div class="card-heading"><div><p class="eyebrow">PHYSIO-VISION KINEMATIC ANALYSIS</p><h3 id="reportTitle">Upload a movement video for biomechanical analysis</h3></div><div class="session-actions"><label class="primary-button" for="videoUpload" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px">⇪ Choose video (.mp4 / .mov / .webm)</label><button type="button" class="upload-button" id="downloadReportBtn" hidden>⤓ Download HTML report</button></div></div><p class="recommend-copy" id="videoAnalysisHint">Upload a recorded squat, forward lunge, single-leg balance, or wall walk video. On-device MediaPipe + Random Forest will auto-classify the exercise and compute reps, ROM, bilateral symmetry, and smoothness.</p><div id="kinematicReportPanel" hidden><div class="kinematic-grid"><div class="kinematic-stat"><span>Detected Exercise</span><strong id="reportExercise">—</strong></div><div class="kinematic-stat"><span>Repetitions</span><strong id="reportReps">0</strong></div><div class="kinematic-stat"><span>Primary ROM</span><strong id="reportRom">—</strong></div><div class="kinematic-stat"><span>Bilateral Symmetry</span><strong id="reportSymmetry">—</strong></div><div class="kinematic-stat"><span>Smoothness Score</span><strong id="reportSmoothness">—</strong></div><div class="kinematic-stat"><span>Knee / Hip ROM</span><strong id="reportKneeHip">—</strong></div><div class="kinematic-stat"><span>Shoulder ROM</span><strong id="reportShoulder">—</strong></div><div class="kinematic-stat"><span>Video Duration</span><strong id="reportDuration">—</strong></div></div><div class="prob-list" id="reportProbList"></div></div></article>
+      <article class="kinematic-report" id="video-analysis"><div class="card-heading"><div><p class="eyebrow">PHYSIO-VISION KINEMATIC ANALYSIS</p><h3 id="reportTitle">Upload a movement video for biomechanical analysis</h3></div><div class="session-actions"><label class="primary-button" for="videoUpload" style="cursor:pointer;display:inline-flex;align-items:center;gap:6px">⇪ Choose video (.mp4 / .mov / .webm)</label><button type="button" class="upload-button" id="downloadReportBtn" hidden>⤓ Download HTML report</button></div></div><p class="recommend-copy" id="videoAnalysisHint">Upload a recorded squat, forward lunge, single-leg balance, or wall walk video. On-device MediaPipe + Random Forest will auto-classify the exercise and compute reps, ROM, bilateral symmetry, and smoothness.</p><div id="kinematicReportPanel" hidden><div class="kinematic-grid"><div class="kinematic-stat"><span>Detected Exercise</span><strong id="reportExercise">—</strong></div><div class="kinematic-stat"><span>Repetitions</span><strong id="reportReps">0</strong></div><div class="kinematic-stat"><span>Primary ROM</span><strong id="reportRom">—</strong></div><div class="kinematic-stat"><span>Bilateral Symmetry</span><strong id="reportSymmetry">—</strong></div><div class="kinematic-stat"><span>Smoothness Score</span><strong id="reportSmoothness">—</strong></div><div class="kinematic-stat"><span>Knee / Hip ROM</span><strong id="reportKneeHip">—</strong></div><div class="kinematic-stat"><span>Shoulder ROM</span><strong id="reportShoulder">—</strong></div><div class="kinematic-stat"><span>Video Duration</span><strong id="reportDuration">—</strong></div></div><div class="prob-list" id="reportProbList"></div></div><div class="history-heading"><div><p class="eyebrow">ON THIS DEVICE</p><h3>Recent video analyses</h3></div><button type="button" class="upload-button" id="clearHistoryButton">Clear history</button></div><p class="history-note">Saved locally in this browser; video files are never stored.</p><div class="analysis-history" id="analysisHistory" aria-live="polite"></div></article>
 
       <article class="plan-card recommendations-card" id="recommendations"><div class="card-heading"><div><p class="eyebrow">GEMINI SUGGESTIONS</p><h3>Exercises for your needs</h3></div><span class="secure-chip">Requires your consent</span></div><p class="recommend-copy">Gemini will choose from a limited list of gentle demo movements. It cannot diagnose, and suggestions should be reviewed by a physiotherapist.</p><form id="recommendForm"><label class="field"><span>What would you like to work toward today?</span><input name="requirements" maxlength="500" placeholder="e.g. easy shoulder movement while seated" required></label><label class="consent-line"><input type="checkbox" name="consent" required><span>I agree to send the profile above and this request to Google Gemini to generate suggestions.</span></label><button class="primary-button" type="submit" id="recommendButton">Suggest exercises <span>→</span></button></form><div id="recommendationResult" class="recommendation-result" aria-live="polite"><div class="empty-recommendation">Save your profile to get started.</div></div></article>
 
