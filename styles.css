@@ -124,6 +124,11 @@ body.auth-required .app-shell,body.auth-required .toast{display:none}body.auth-r
 .history-btn.danger{border-color:#ebd4cb;color:#99432a}
 .history-btn.danger:hover{background:#fff1ec}
 @media(max-width:600px){.session-actions{grid-template-columns:1fr}.motion-frames-grid,.improvement-grid{grid-template-columns:1fr}.history-item{flex-direction:column;align-items:stretch}.history-actions{justify-content:flex-start}}
+.coach-saved-bar{margin-top:12px;padding:11px 12px;border-radius:12px;background:#f3f8ef;border:1px solid #d4e3cb;display:grid;gap:8px}
+.coach-saved-bar[hidden]{display:none}
+.coach-saved-label{font-size:10.5px;font-weight:700;color:#235e4c}
+.coach-saved-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.coach-saved-actions a.upload-button{text-decoration:none}
 .short-demo-link{display:flex;align-items:center;gap:10px;min-height:58px;margin-top:10px;padding:9px 11px;border:1px solid #f0d9d6;border-radius:11px;background:linear-gradient(110deg,#fff8f6,#fffdfb);color:#513f3d;text-decoration:none;transition:border-color .18s,background .18s,transform .18s}.short-demo-link:hover{border-color:#e8aaa4;background:#fff4f1;transform:translateY(-1px)}.short-demo-link:focus-visible{outline:3px solid #d7867b;outline-offset:2px}.short-demo-play{width:34px;height:34px;flex:none;display:grid;place-items:center;border-radius:10px;background:#fbe7e4;color:#c83232;font-size:13px;padding-left:2px}.short-demo-copy{display:grid;gap:3px;min-width:0}.short-demo-copy small{font-size:8px;line-height:1.3;letter-spacing:.65px;color:#a66d67;overflow-wrap:anywhere}.short-demo-copy strong{font-size:10px;color:#584440}.short-demo-arrow{margin-left:auto;flex:none;color:#bd625a;font-size:15px}@media(max-width:600px){.short-demo-link{min-height:60px;padding:10px 12px}.short-demo-copy small{font-size:9px}.short-demo-copy strong{font-size:12px}}
 /* Larger, clearer dashboard type with less cramped helper text. */
 body{font-size:16px}

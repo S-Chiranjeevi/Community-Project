@@ -46,6 +46,8 @@ let recordedImageFrames = [];
 let recordedCanonFrames = [];
 let recordedSnapshots = [];
 let recordedAssessment = null;
+let recordedExerciseVotes = {};
+let recordedLiveReps = 0;
 let recordStartMs = 0;
 let lastSnapshotCaptureMs = 0;
 let recordTimerInterval = null;
@@ -686,15 +688,26 @@ function beginMediaRecorderCapture() {
   recordedCanonFrames = [];
   recordedSnapshots = [];
   recordedAssessment = null;
+  recordedExerciseVotes = {};
+  recordedLiveReps = 0;
   recordStartMs = performance.now();
   lastSnapshotCaptureMs = 0;
+  if ($('#cameraSavedBar')) $('#cameraSavedBar').hidden = true;
 
   const mimeType = pickRecorderMimeType();
-  mediaRecorder = mimeType ? new MediaRecorder(cameraStream, { mimeType }) : new MediaRecorder(cameraStream);
+  try {
+    mediaRecorder = mimeType ? new MediaRecorder(cameraStream, { mimeType }) : new MediaRecorder(cameraStream);
+  } catch {
+    mediaRecorder = new MediaRecorder(cameraStream);
+  }
   mediaRecorder.ondataavailable = (e) => {
     if (e.data && e.data.size > 0) recordedChunks.push(e.data);
   };
-  mediaRecorder.start(250);
+  try {
+    mediaRecorder.start(500);
+  } catch {
+    mediaRecorder.start();
+  }
 
   // Capture an initial baseline snapshot right away
   const video = $('#cameraVideo');
@@ -790,6 +803,11 @@ async function stopAndAnalyzeRecording() {
   const stopPromise = new Promise((resolve) => {
     mediaRecorder.onstop = resolve;
   });
+  try {
+    if (mediaRecorder.state === 'recording' && typeof mediaRecorder.requestData === 'function') {
+      mediaRecorder.requestData();
+    }
+  } catch { /* Some browsers flush automatically on stop */ }
   mediaRecorder.stop();
   await stopPromise;
 
@@ -798,7 +816,10 @@ async function stopAndAnalyzeRecording() {
   const frames = recordedImageFrames.slice();
   const canonFrames = recordedCanonFrames.slice();
   const snapshots = recordedSnapshots.slice();
-  const liveAssessment = recordedAssessment;
+  // Pick the most frequently observed exercise during the session (e.g. Bicep Curl)
+  const topVote = Object.values(recordedExerciseVotes).sort((a, b) => b.count - a.count)[0];
+  const liveAssessment = topVote?.latest || recordedAssessment;
+  const liveReps = Math.max(repCount, recordedLiveReps);
   const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
   const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const fileName = `camera-session-${stamp}.${ext}`;
@@ -824,7 +845,8 @@ async function stopAndAnalyzeRecording() {
     videoBlob,
     fileName,
     sourceType: 'camera',
-    liveAssessment
+    liveAssessment,
+    liveReps
   });
 }
 
@@ -1053,6 +1075,11 @@ function processPose(points, worldPoints) {
     if (assessment) {
       if (mediaRecorder?.state === 'recording' && !assessment.isRest) {
         recordedAssessment = assessment;
+        const vote = recordedExerciseVotes[assessment.exercise] || { count: 0, latest: assessment };
+        vote.count += 1;
+        vote.latest = assessment;
+        recordedExerciseVotes[assessment.exercise] = vote;
+        recordedLiveReps = Math.max(recordedLiveReps, repCount);
       }
       const confPct = Math.round(assessment.confidence * 100);
       $('#detectedMetric').textContent = assessment.isRest
@@ -1332,6 +1359,19 @@ function renderKinematicReport(reportData) {
   if ($('#downloadVideoBtn')) {
     $('#downloadVideoBtn').hidden = !videoBlob;
   }
+  if ($('#cameraSavedBar')) {
+    $('#cameraSavedBar').hidden = false;
+    if ($('#cameraSavedLabel')) {
+      $('#cameraSavedLabel').textContent = `${pred.displayName} · ${metrics.reps} reps · ${keyframes.length} snapshots ready`;
+    }
+    if ($('#quickSaveSessionBtn')) {
+      $('#quickSaveSessionBtn').disabled = Boolean(savedToVault);
+      $('#quickSaveSessionBtn').textContent = savedToVault ? '✓ Saved with video' : '💾 Save video & report';
+    }
+    if ($('#quickDownloadVideoBtn')) {
+      $('#quickDownloadVideoBtn').hidden = !videoBlob;
+    }
+  }
   if ($('#videoAnalysisHint')) $('#videoAnalysisHint').hidden = true;
   $('#reportTitle').textContent = sourceLabel;
   $('#reportExercise').textContent = `${pred.displayName} (${Math.round(pred.confidence * 100)}%)`;
@@ -1455,15 +1495,12 @@ async function finalizeClipAnalysis({
   videoBlob,
   fileName,
   sourceType = 'upload',
-  liveAssessment = null
+  liveAssessment = null,
+  liveReps = 0
 }) {
   const safeFrames = frames.length ? frames : [Array.from({ length: 33 }, () => ({ x: NaN, y: NaN, visibility: 0 }))];
   const features = extractKinematicFeatures(safeFrames, sampleFps);
-  const pred = classifyExercise(features);
-  const metrics = computeClinicalMetrics(safeFrames, pred.label, sampleFps);
-  if (Number.isFinite(durationSec) && durationSec > 0) {
-    metrics.durationSec = Number(durationSec.toFixed(1));
-  }
+  const rfPred = classifyExercise(features);
 
   let onnxAssessment = liveAssessment;
   if (!onnxAssessment && canonFrames.length >= 8) {
@@ -1476,8 +1513,35 @@ async function finalizeClipAnalysis({
     }
   }
 
-  const exKey = onnxAssessment && !onnxAssessment.isRest ? onnxAssessment.exercise : pred.label;
-  const keyframes = selectAndDescribeMotionKeyframes(snapshots, exKey, 6);
+  const selectedMode = $('#liveExercise')?.value || 'auto';
+  const hasOnnxExercise = Boolean(onnxAssessment && !onnxAssessment.isRest && onnxAssessment.exercise);
+  const effectiveLabel = hasOnnxExercise
+    ? onnxAssessment.exercise
+    : (selectedMode !== 'auto' && selectedMode !== 'auto-kinematic' ? selectedMode : rfPred.label);
+  const effectiveDisplayName = hasOnnxExercise
+    ? onnxAssessment.label
+    : (EXERCISE_CATALOG[effectiveLabel]?.label || rfPred.displayName);
+  const effectiveConfidence = hasOnnxExercise ? onnxAssessment.confidence : rfPred.confidence;
+
+  const pred = {
+    ...rfPred,
+    label: effectiveLabel,
+    displayName: effectiveDisplayName,
+    confidence: effectiveConfidence,
+    probabilities: hasOnnxExercise
+      ? { [effectiveLabel]: effectiveConfidence, ...rfPred.probabilities }
+      : rfPred.probabilities
+  };
+
+  const metrics = computeClinicalMetrics(safeFrames, effectiveLabel, sampleFps);
+  if (Number.isFinite(durationSec) && durationSec > 0) {
+    metrics.durationSec = Number(durationSec.toFixed(1));
+  }
+  if (liveReps > metrics.reps) {
+    metrics.reps = liveReps;
+  }
+
+  const keyframes = selectAndDescribeMotionKeyframes(snapshots, effectiveLabel, 6);
   const improvementPlan = buildImprovementPlan(pred, metrics, onnxAssessment, keyframes);
   if (frames.length < 8) {
     improvementPlan.unshift({
@@ -1636,11 +1700,13 @@ async function renderAnalysisHistory() {
   }
 }
 
-$('#saveSessionBtn')?.addEventListener('click', async () => {
+async function handleSaveSessionToVault() {
   if (!latestReportData) return;
-  const btn = $('#saveSessionBtn');
-  btn.disabled = true;
-  btn.textContent = 'Saving…';
+  const btns = [$('#saveSessionBtn'), $('#quickSaveSessionBtn')].filter(Boolean);
+  for (const btn of btns) {
+    btn.disabled = true;
+    btn.textContent = 'Saving…';
+  }
   try {
     const { videoBlob, videoMimeType, ...serializableReport } = latestReportData;
     await saveSessionToVault({
@@ -1658,15 +1724,20 @@ $('#saveSessionBtn')?.addEventListener('click', async () => {
       reportData: serializableReport
     });
     latestReportData.savedToVault = true;
-    btn.textContent = '✓ Saved with video';
+    for (const btn of btns) btn.textContent = '✓ Saved with video';
     showToast('Video and full motion report saved locally on your device.');
     await renderAnalysisHistory();
   } catch (err) {
-    btn.disabled = false;
-    btn.textContent = '💾 Save video & report';
+    for (const btn of btns) {
+      btn.disabled = false;
+      btn.textContent = '💾 Save video & report';
+    }
     showToast(`Could not save locally: ${err.message}`);
   }
-});
+}
+
+$('#saveSessionBtn')?.addEventListener('click', handleSaveSessionToVault);
+$('#quickSaveSessionBtn')?.addEventListener('click', handleSaveSessionToVault);
 
 $('#clearHistoryButton')?.addEventListener('click', async () => {
   try { localStorage.removeItem(ANALYSIS_HISTORY_KEY); } catch { /* Ignore */ }
@@ -1694,12 +1765,7 @@ async function triggerHtmlReportDownload(reportData) {
   URL.revokeObjectURL(url);
 }
 
-$('#downloadReportBtn')?.addEventListener('click', () => {
-  if (!latestReportData) return;
-  triggerHtmlReportDownload(latestReportData).catch((err) => showToast(`Report export failed: ${err.message}`));
-});
-
-$('#downloadVideoBtn')?.addEventListener('click', () => {
+function triggerVideoFileDownload() {
   const blob = latestReportData?.videoBlob;
   if (!blob) return;
   const url = URL.createObjectURL(blob);
@@ -1708,7 +1774,19 @@ $('#downloadVideoBtn')?.addEventListener('click', () => {
   a.download = latestReportData.fileName || `joints-giggles-session.${blob.type.includes('mp4') ? 'mp4' : 'webm'}`;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+$('#downloadReportBtn')?.addEventListener('click', () => {
+  if (!latestReportData) return;
+  triggerHtmlReportDownload(latestReportData).catch((err) => showToast(`Report export failed: ${err.message}`));
 });
+$('#quickDownloadReportBtn')?.addEventListener('click', () => {
+  if (!latestReportData) return;
+  triggerHtmlReportDownload(latestReportData).catch((err) => showToast(`Report export failed: ${err.message}`));
+});
+
+$('#downloadVideoBtn')?.addEventListener('click', triggerVideoFileDownload);
+$('#quickDownloadVideoBtn')?.addEventListener('click', triggerVideoFileDownload);
 
 $('#videoUpload')?.addEventListener('change', async (event) => {
   const file = event.target.files?.[0];

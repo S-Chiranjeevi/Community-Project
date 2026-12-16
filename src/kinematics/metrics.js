@@ -87,6 +87,8 @@ export function computeClinicalMetrics(frames, exerciseLabel, fps = 30) {
   const hipR = frames.map((lm) => angle3(lm[12], lm[24], lm[26]));
   const shoulderL = frames.map((lm) => angle3(lm[23], lm[11], lm[13]));
   const shoulderR = frames.map((lm) => angle3(lm[24], lm[12], lm[14]));
+  const elbowL = frames.map((lm) => angle3(lm[11], lm[13], lm[15]));
+  const elbowR = frames.map((lm) => angle3(lm[12], lm[14], lm[16]));
 
   const minKnee = kneeL.map((l, i) => {
     const r = kneeR[i];
@@ -98,22 +100,35 @@ export function computeClinicalMetrics(frames, exerciseLabel, fps = 30) {
     if (Number.isFinite(l) && Number.isFinite(r)) return Math.max(l, r);
     return Number.isFinite(l) ? l : r;
   });
+  const minElbow = elbowL.map((l, i) => {
+    const r = elbowR[i];
+    if (Number.isFinite(l) && Number.isFinite(r)) return Math.min(l, r);
+    return Number.isFinite(l) ? l : r;
+  });
+
+  const isElbowEx = ['elbow_flexion', 'tricep_extensions', 'push_up', 'dumbbell_rows', 'arm_vw'].includes(exerciseLabel);
+  const isShoulderEx = ['wall_walk', 'shoulder_abduction', 'shoulder_flexion', 'bilateral_front_raise', 'shoulder_scaption', 'shoulder_press', 'shoulder_extension', 'shoulder_rotation', 'shoulder-rolls'].includes(exerciseLabel);
 
   let reps = 0;
   let primaryRom = Math.max(rom(kneeL), rom(kneeR));
   let symmetry = computeSymmetry(kneeL, kneeR);
   let smoothness = computeSmoothness(minKnee, fps);
 
-  if (exerciseLabel === 'wall_walk') {
-    reps = countReps(maxShoulder, { downThreshold: 60, upThreshold: 120, invert: true });
+  if (isElbowEx) {
+    reps = countReps(minElbow, { downThreshold: 110, upThreshold: 150 });
+    primaryRom = Math.max(rom(elbowL), rom(elbowR));
+    symmetry = computeSymmetry(elbowL, elbowR);
+    smoothness = computeSmoothness(minElbow, fps);
+  } else if (isShoulderEx) {
+    reps = countReps(maxShoulder, { downThreshold: 45, upThreshold: 95, invert: true });
     primaryRom = Math.max(rom(shoulderL), rom(shoulderR));
     symmetry = computeSymmetry(shoulderL, shoulderR);
     smoothness = computeSmoothness(maxShoulder, fps);
-  } else if (exerciseLabel === 'single_leg_balance') {
-    reps = 0;
+  } else if (exerciseLabel === 'single_leg_balance' || exerciseLabel === 'leg_abduction' || exerciseLabel === 'straight_leg_raise') {
+    reps = exerciseLabel === 'single_leg_balance' ? 0 : countReps(hipL, { downThreshold: 135, upThreshold: 165 });
     primaryRom = Math.max(rom(hipL), rom(hipR));
     symmetry = computeSymmetry(hipL, hipR);
-  } else if (exerciseLabel === 'forward_lunge') {
+  } else if (exerciseLabel === 'forward_lunge' || exerciseLabel === 'side_lunge') {
     reps = countReps(minKnee, { downThreshold: 120, upThreshold: 155 });
   } else {
     reps = countReps(minKnee, { downThreshold: 125, upThreshold: 155 });
@@ -125,6 +140,7 @@ export function computeClinicalMetrics(frames, exerciseLabel, fps = 30) {
     kneeRom: Math.round(Math.max(rom(kneeL), rom(kneeR))),
     hipRom: Math.round(Math.max(rom(hipL), rom(hipR))),
     shoulderRom: Math.round(Math.max(rom(shoulderL), rom(shoulderR))),
+    elbowRom: Math.round(Math.max(rom(elbowL), rom(elbowR))),
     primaryRom: Math.round(primaryRom),
     symmetry: Math.round(symmetry),
     smoothness: smoothness ?? '—'
