@@ -1691,11 +1691,35 @@ async function renderAnalysisHistory() {
   for (const item of legacy) {
     const row = document.createElement('div');
     row.className = 'history-item';
+    const left = document.createElement('div');
     const name = document.createElement('strong');
     name.textContent = item.title;
     const detail = document.createElement('span');
-    detail.textContent = `${item.exercise} · ${item.reps} reps · ${item.rom}° ROM · ${new Date(item.createdAt).toLocaleString()}`;
-    row.append(name, detail);
+    detail.style.display = 'block';
+    detail.style.textAlign = 'left';
+    detail.textContent = `${item.exercise} · ${item.reps} reps · ${item.rom}° ROM · ${new Date(item.createdAt).toLocaleString()} (summary only)`;
+    left.append(name, detail);
+
+    const actions = document.createElement('div');
+    actions.className = 'history-actions';
+    const htmlBtn = document.createElement('button');
+    htmlBtn.type = 'button';
+    htmlBtn.className = 'history-btn';
+    htmlBtn.textContent = '⤓ HTML';
+    htmlBtn.addEventListener('click', () => {
+      const slug = String(item.exercise || 'exercise').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+      triggerHtmlReportDownload({
+        pred: { label: slug, displayName: item.exercise, confidence: 1, probabilities: { [slug]: 1 } },
+        metrics: { reps: item.reps ?? 0, primaryRom: item.rom ?? 0, symmetry: '—', smoothness: '—', kneeRom: item.rom ?? 0, hipRom: '—', shoulderRom: '—', durationSec: '—' },
+        keyframes: [],
+        improvementPlan: [{ area: 'Saved Summary', priority: 'Tip', finding: `Recorded on ${new Date(item.createdAt).toLocaleString()}.`, guidance: 'Re-upload or record a new video to capture multi-frame motion snapshots and playable video.' }],
+        sourceLabel: `Video: ${item.title}`,
+        generatedAt: item.createdAt,
+        videoBlob: null
+      }).catch((err) => showToast(`Report export failed: ${err.message}`));
+    });
+    actions.append(htmlBtn);
+    row.append(left, actions);
     root.append(row);
   }
 }
@@ -1746,8 +1770,23 @@ $('#clearHistoryButton')?.addEventListener('click', async () => {
 });
 renderAnalysisHistory();
 
+function triggerBlobDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.style.display = 'none';
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+
 async function triggerHtmlReportDownload(reportData) {
-  if (!reportData) return;
+  if (!reportData) {
+    showToast('Record or upload a movement video first to generate a report.');
+    return;
+  }
   let videoDataUrl = null;
   if (reportData.videoBlob && reportData.videoBlob.size <= 12 * 1024 * 1024) {
     try { videoDataUrl = await blobToDataUrl(reportData.videoBlob); } catch { /* Omit video embed if encoding fails */ }
@@ -1756,32 +1795,26 @@ async function triggerHtmlReportDownload(reportData) {
     videoDataUrl,
     videoMimeType: reportData.videoMimeType || reportData.videoBlob?.type || 'video/webm'
   });
-  const blob = new Blob([html], { type: 'text/html' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `joints-giggles-report-${reportData.pred.label}.html`;
-  a.click();
-  URL.revokeObjectURL(url);
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  triggerBlobDownload(blob, `joints-giggles-report-${reportData.pred.label}.html`);
+  showToast('Full HTML report downloaded.');
 }
 
 function triggerVideoFileDownload() {
   const blob = latestReportData?.videoBlob;
-  if (!blob) return;
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = latestReportData.fileName || `joints-giggles-session.${blob.type.includes('mp4') ? 'mp4' : 'webm'}`;
-  a.click();
-  URL.revokeObjectURL(url);
+  if (!blob) {
+    showToast('No recorded or uploaded video available to download yet.');
+    return;
+  }
+  const filename = latestReportData.fileName || `joints-giggles-session.${blob.type.includes('mp4') ? 'mp4' : 'webm'}`;
+  triggerBlobDownload(blob, filename);
+  showToast('Video file downloaded.');
 }
 
 $('#downloadReportBtn')?.addEventListener('click', () => {
-  if (!latestReportData) return;
   triggerHtmlReportDownload(latestReportData).catch((err) => showToast(`Report export failed: ${err.message}`));
 });
 $('#quickDownloadReportBtn')?.addEventListener('click', () => {
-  if (!latestReportData) return;
   triggerHtmlReportDownload(latestReportData).catch((err) => showToast(`Report export failed: ${err.message}`));
 });
 
