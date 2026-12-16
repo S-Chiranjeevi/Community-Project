@@ -657,7 +657,7 @@ function setPlaybackVideo(blob) {
   video.srcObject = null;
   video.classList.add('uploaded-video');
   video.controls = true;
-  video.muted = false;
+  video.muted = true;
   video.playsInline = true;
   video.hidden = false;
   $('#cameraPlaceholder').hidden = true;
@@ -675,6 +675,52 @@ function formatClock(ms) {
   const m = String(Math.floor(sec / 60)).padStart(2, '0');
   const s = String(sec % 60).padStart(2, '0');
   return `${m}:${s}`;
+}
+
+function beginMediaRecorderCapture() {
+  if (!cameraStream || typeof MediaRecorder === 'undefined') return false;
+  if (mediaRecorder && mediaRecorder.state === 'recording') return true;
+
+  recordedChunks = [];
+  recordedImageFrames = [];
+  recordedCanonFrames = [];
+  recordedSnapshots = [];
+  recordedAssessment = null;
+  recordStartMs = performance.now();
+  lastSnapshotCaptureMs = 0;
+
+  const mimeType = pickRecorderMimeType();
+  mediaRecorder = mimeType ? new MediaRecorder(cameraStream, { mimeType }) : new MediaRecorder(cameraStream);
+  mediaRecorder.ondataavailable = (e) => {
+    if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+  };
+  mediaRecorder.start(250);
+
+  // Capture an initial baseline snapshot right away
+  const video = $('#cameraVideo');
+  if (video && video.videoWidth) {
+    const startSnap = capturePoseSnapshot(video, [], { mirror: true, badgeText: '0.0s · Start' });
+    if (startSnap) {
+      recordedSnapshots.push({ timeSec: 0, angles: extractFrameAngles([]), imageDataUrl: startSnap });
+    }
+  }
+
+  const recBtn = $('#recordButton');
+  if (recBtn) {
+    recBtn.classList.add('recording');
+    recBtn.innerHTML = '<span>■</span> Stop &amp; Analyze · 00:00';
+  }
+  clearInterval(recordTimerInterval);
+  recordTimerInterval = setInterval(() => {
+    const clock = formatClock(performance.now() - recordStartMs);
+    if (recBtn && mediaRecorder?.state === 'recording') {
+      recBtn.innerHTML = `<span>■</span> Stop &amp; Analyze · ${clock}`;
+    }
+    if (mediaRecorder?.state === 'recording') {
+      $('#poseBadge').querySelector('span:last-child').textContent = `● REC ${clock}`;
+    }
+  }, 500);
+  return true;
 }
 
 async function startCameraStream() {
@@ -700,11 +746,12 @@ async function startCameraStream() {
   video.hidden = false;
   await video.play();
   $('#cameraPlaceholder').hidden = true;
-  $('#cameraStatus').textContent = 'Camera preview on · local processing';
+  $('#cameraStatus').textContent = 'Camera preview on · recording & analyzing locally';
   $('#cameraButton').classList.add('camera-on');
   $('#cameraButton').innerHTML = '<span>◉</span> Stop camera';
   $('#poseBadge').classList.add('live');
   $('#poseBadge').querySelector('span:last-child').textContent = 'Starting AI models…';
+  beginMediaRecorderCapture();
   setStatus('Loading 3D pose tracking and on-device ONNX form assessment model…');
   await startPoseModel();
   return true;
@@ -731,6 +778,15 @@ async function stopAndAnalyzeRecording() {
   clearInterval(recordTimerInterval);
   recordTimerInterval = null;
 
+  const durationSec = Math.max(0.5, (performance.now() - recordStartMs) / 1000);
+  const video = $('#cameraVideo');
+  if (video && video.videoWidth && recordedSnapshots.length < 2) {
+    const endSnap = capturePoseSnapshot(video, [], { mirror: true, badgeText: `${durationSec.toFixed(1)}s · End` });
+    if (endSnap) {
+      recordedSnapshots.push({ timeSec: Number(durationSec.toFixed(1)), angles: extractFrameAngles([]), imageDataUrl: endSnap });
+    }
+  }
+
   const stopPromise = new Promise((resolve) => {
     mediaRecorder.onstop = resolve;
   });
@@ -739,7 +795,6 @@ async function stopAndAnalyzeRecording() {
 
   const mimeType = mediaRecorder.mimeType || 'video/webm';
   const videoBlob = new Blob(recordedChunks, { type: mimeType });
-  const durationSec = Math.max(1, (performance.now() - recordStartMs) / 1000);
   const frames = recordedImageFrames.slice();
   const canonFrames = recordedCanonFrames.slice();
   const snapshots = recordedSnapshots.slice();
@@ -753,13 +808,12 @@ async function stopAndAnalyzeRecording() {
   resetRecordingState();
   stopCamera();
 
-  if (frames.length < 8) {
-    setPlaybackVideo(videoBlob);
-    setStatus('Recording was too short or pose was not visible enough. Record 3+ seconds with your body in view.', 'warning');
+  if (!videoBlob.size && frames.length < 2) {
+    setStatus('No video frames were captured. Try keeping the camera on for a few seconds.', 'warning');
     return;
   }
 
-  const sampleFps = Math.max(6, Math.min(30, frames.length / durationSec));
+  const sampleFps = frames.length ? Math.max(6, Math.min(30, frames.length / durationSec)) : 15;
   setPlaybackVideo(videoBlob);
   await finalizeClipAnalysis({
     frames,
@@ -781,37 +835,8 @@ async function startCameraRecording() {
   }
   const ok = await startCameraStream();
   if (!ok || !cameraStream) return;
-
-  recordedChunks = [];
-  recordedImageFrames = [];
-  recordedCanonFrames = [];
-  recordedSnapshots = [];
-  recordedAssessment = null;
-  recordStartMs = performance.now();
-  lastSnapshotCaptureMs = 0;
-
-  const mimeType = pickRecorderMimeType();
-  mediaRecorder = mimeType ? new MediaRecorder(cameraStream, { mimeType }) : new MediaRecorder(cameraStream);
-  mediaRecorder.ondataavailable = (e) => {
-    if (e.data && e.data.size > 0) recordedChunks.push(e.data);
-  };
-  mediaRecorder.start(250);
-
-  const recBtn = $('#recordButton');
-  if (recBtn) {
-    recBtn.classList.add('recording');
-    recBtn.innerHTML = '<span>■</span> Stop &amp; Analyze · 00:00';
-  }
-  recordTimerInterval = setInterval(() => {
-    const clock = formatClock(performance.now() - recordStartMs);
-    if (recBtn && mediaRecorder?.state === 'recording') {
-      recBtn.innerHTML = `<span>■</span> Stop &amp; Analyze · ${clock}`;
-    }
-    if (mediaRecorder?.state === 'recording') {
-      $('#poseBadge').querySelector('span:last-child').textContent = `● REC ${clock}`;
-    }
-  }, 500);
-  setStatus('Recording camera session… Perform your movement, then click "Stop & Analyze" to generate pictures, guidance, and save options.', 'info');
+  beginMediaRecorderCapture();
+  setStatus('Recording camera session… Perform your movement, then click "Stop camera" or "Stop & Analyze" to view pictures, guidance, and save options.', 'info');
 }
 
 $('#cameraButton').addEventListener('click', async () => {
@@ -855,6 +880,10 @@ async function startPoseModel() {
     posePromise,
     onnxCoach.init().catch((err) => { console.warn('ONNX form model init failed:', err); })
   ]);
+  if (!cameraStream) {
+    landmarker?.close();
+    return;
+  }
   poseLandmarker = landmarker;
   onnxCoach.reset();
   $('#poseBadge').querySelector('span:last-child').textContent = onnxCoach.session ? 'On-device 3D + AI form coach' : 'On-device pose tracking';
@@ -1428,9 +1457,10 @@ async function finalizeClipAnalysis({
   sourceType = 'upload',
   liveAssessment = null
 }) {
-  const features = extractKinematicFeatures(frames, sampleFps);
+  const safeFrames = frames.length ? frames : [Array.from({ length: 33 }, () => ({ x: NaN, y: NaN, visibility: 0 }))];
+  const features = extractKinematicFeatures(safeFrames, sampleFps);
   const pred = classifyExercise(features);
-  const metrics = computeClinicalMetrics(frames, pred.label, sampleFps);
+  const metrics = computeClinicalMetrics(safeFrames, pred.label, sampleFps);
   if (Number.isFinite(durationSec) && durationSec > 0) {
     metrics.durationSec = Number(durationSec.toFixed(1));
   }
@@ -1449,6 +1479,14 @@ async function finalizeClipAnalysis({
   const exKey = onnxAssessment && !onnxAssessment.isRest ? onnxAssessment.exercise : pred.label;
   const keyframes = selectAndDescribeMotionKeyframes(snapshots, exKey, 6);
   const improvementPlan = buildImprovementPlan(pred, metrics, onnxAssessment, keyframes);
+  if (frames.length < 8) {
+    improvementPlan.unshift({
+      area: 'Camera Framing & Visibility',
+      priority: 'Focus',
+      finding: `Only ${frames.length} full pose frame(s) detected during this ${metrics.durationSec}s session.`,
+      guidance: 'Step back slightly in a well-lit room so your head, shoulders, hips, and knees stay visible inside the frame.'
+    });
+  }
 
   const reportData = {
     id: `session-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
