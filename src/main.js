@@ -319,6 +319,8 @@ $('#authButton').addEventListener('click', () => {
 });
 function mountAuthScreen(mode) {
   if (!clerk) return;
+  const dialog = $('#authDialog');
+  dialog?.classList.toggle('is-profile', mode === 'profile');
   const mount = $('#authMount');
   const tabs = $('#authModes');
   tabs.hidden = mode === 'profile';
@@ -363,7 +365,10 @@ $('#authModes').addEventListener('click', (event) => {
   if (button) mountAuthScreen(button.dataset.authMode);
 });
 $('#closeAuth').addEventListener('click', () => $('#authDialog').close());
-$('#authDialog').addEventListener('close', unmountCurrentAuth);
+$('#authDialog').addEventListener('close', () => {
+  $('#authDialog')?.classList.remove('is-profile');
+  unmountCurrentAuth();
+});
 $('#authDialog').addEventListener('cancel', (event) => {
   if (document.body.classList.contains('auth-required')) event.preventDefault();
 });
