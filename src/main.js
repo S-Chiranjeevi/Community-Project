@@ -1,6 +1,8 @@
 import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
 import { OnnxFormCoach } from './onnxCoach.js';
 import { EXERCISE_CATALOG } from './formCoach.js';
+import { extractKinematicFeatures, classifyExercise } from './kinematics/classifier.js';
+import { computeClinicalMetrics } from './kinematics/metrics.js';
 
 const $ = (selector) => document.querySelector(selector);
 const toast = $('#toast');
@@ -21,6 +23,7 @@ let shoulderNeutralLift = null;
 let lastCueAt = 0;
 const onnxCoach = new OnnxFormCoach();
 let activeHighlightJoints = new Set();
+let kinematicFrames = [];
 const POSE_CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [3, 7], [0, 4], [4, 5], [5, 6], [6, 8], [9, 10],
   [11, 12], [11, 13], [13, 15], [15, 17], [15, 19], [15, 21], [17, 19],
@@ -328,7 +331,7 @@ function updateMovementMetrics() {
 }
 updateMovementMetrics();
 $('#liveExercise').addEventListener('change', () => {
-  repCount = 0; raised = false; neckNeutralTurn = null; shoulderNeutralLift = null;
+  repCount = 0; raised = false; neckNeutralTurn = null; shoulderNeutralLift = null; kinematicFrames = [];
   activeHighlightJoints = new Set();
   onnxCoach.reset();
   $('#repMetric').textContent = '0';
@@ -343,7 +346,7 @@ $('#cameraButton').addEventListener('click', async () => {
   if (!navigator.mediaDevices?.getUserMedia) { showToast('Camera access needs HTTPS or localhost.'); return; }
   try {
     cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
-    const video = $('#cameraVideo'); video.srcObject = cameraStream; video.hidden = false; await video.play();
+    const video = $('#cameraVideo'); video.classList.remove('uploaded-video'); video.src = ''; video.srcObject = cameraStream; video.hidden = false; await video.play();
     $('#cameraPlaceholder').hidden = true; $('#cameraStatus').textContent = 'Camera preview on · local processing';
     $('#cameraButton').classList.add('camera-on'); $('#cameraButton').innerHTML = '<span>◉</span> Stop camera';
     $('#poseBadge').classList.add('live'); $('#poseBadge').querySelector('span:last-child').textContent = 'Starting AI models…';
@@ -391,32 +394,66 @@ function predictFrame() {
   }
   animationFrame = requestAnimationFrame(predictFrame);
 }
-function drawPose(landmarks) {
+function drawPose(landmarks, mirror = true) {
   const canvas = $('#poseCanvas'); const video = $('#cameraVideo');
   const width = video.clientWidth; const height = video.clientHeight;
   if (!width || !height) return;
   if (canvas.width !== width * devicePixelRatio || canvas.height !== height * devicePixelRatio) { canvas.width = width * devicePixelRatio; canvas.height = height * devicePixelRatio; }
   canvas.style.width = `${width}px`; canvas.style.height = `${height}px`;
-  const ctx = canvas.getContext('2d'); ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0); ctx.clearRect(0, 0, width, height); ctx.save(); ctx.translate(width, 0); ctx.scale(-1, 1);
-  if (!landmarks.length) { ctx.restore(); return; }
+  const ctx = canvas.getContext('2d'); ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0); ctx.clearRect(0, 0, width, height);
+  if (!landmarks.length) return;
+
+  let drawW = width; let drawH = height; let offsetX = 0; let offsetY = 0;
+  if (!mirror && video.videoWidth && video.videoHeight) {
+    const scale = Math.min(width / video.videoWidth, height / video.videoHeight);
+    drawW = video.videoWidth * scale;
+    drawH = video.videoHeight * scale;
+    offsetX = (width - drawW) / 2;
+    offsetY = (height - drawH) / 2;
+  }
+
+  ctx.save();
+  if (mirror) { ctx.translate(width, 0); ctx.scale(-1, 1); }
   ctx.lineWidth = 2.5;
   for (const [a, b] of POSE_CONNECTIONS) {
     if ((landmarks[a]?.visibility ?? 0) < 0.45 || (landmarks[b]?.visibility ?? 0) < 0.45) continue;
     const warn = activeHighlightJoints.has(a) || activeHighlightJoints.has(b);
     ctx.strokeStyle = warn ? '#f29e4c' : '#b5e388';
-    ctx.beginPath(); ctx.moveTo(landmarks[a].x * width, landmarks[a].y * height); ctx.lineTo(landmarks[b].x * width, landmarks[b].y * height); ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(offsetX + landmarks[a].x * drawW, offsetY + landmarks[a].y * drawH);
+    ctx.lineTo(offsetX + landmarks[b].x * drawW, offsetY + landmarks[b].y * drawH);
+    ctx.stroke();
   }
   landmarks.forEach((point, idx) => {
     if ((point.visibility ?? 0) < 0.45) return;
     const warn = activeHighlightJoints.has(idx);
     ctx.fillStyle = warn ? '#ffb469' : '#f5fff0';
-    ctx.beginPath(); ctx.arc(point.x * width, point.y * height, warn ? 4.5 : 3, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath();
+    ctx.arc(offsetX + point.x * drawW, offsetY + point.y * drawH, warn ? 4.5 : 3, 0, Math.PI * 2);
+    ctx.fill();
   });
   ctx.restore();
 }
 function processPose(points, worldPoints) {
   if (!points.length) { setStatus('I can’t see a full pose yet. Adjust the camera or your position.'); $('#visibilityMetric').textContent = 'No pose'; return; }
   const mode = $('#liveExercise').value;
+  if (mode === 'auto-kinematic') {
+    const bodyIndices = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
+    const vis = bodyIndices.filter((i) => (points[i]?.visibility ?? 0) > 0.4).length / bodyIndices.length;
+    $('#visibilityMetric').textContent = `${Math.round(vis * 100)}%`;
+    kinematicFrames.push(points);
+    if (kinematicFrames.length > 300) kinematicFrames.shift();
+    if (kinematicFrames.length >= 30 && kinematicFrames.length % 15 === 0) {
+      const features = extractKinematicFeatures(kinematicFrames, 30);
+      const pred = classifyExercise(features);
+      const metrics = computeClinicalMetrics(kinematicFrames, pred.label, 30);
+      renderKinematicReport(pred, metrics, 'Live webcam session');
+      setStatus(`Detected ${pred.displayName} (${Math.round(pred.confidence * 100)}% confidence) · ROM ${metrics.primaryRom}° · Symmetry ${metrics.symmetry}%`, 'success');
+    } else if (kinematicFrames.length < 30) {
+      setStatus('Collecting movement frames for exercise classification…');
+    }
+    return;
+  }
   const required = mode === 'neck-range' ? [0, 7, 8, 11, 12]
     : mode === 'shoulder-rolls' ? [11, 12, 23, 24]
       : [11, 12, 13, 14, 15, 16];
@@ -520,7 +557,7 @@ function stopCamera() {
   activeHighlightJoints = new Set();
   onnxCoach.reset();
   renderFormCues([]);
-  $('#cameraVideo').srcObject = null; $('#cameraVideo').hidden = true; $('#cameraPlaceholder').hidden = false;
+  $('#cameraVideo').srcObject = null; $('#cameraVideo').src = ''; $('#cameraVideo').classList.remove('uploaded-video'); $('#cameraVideo').hidden = true; $('#cameraPlaceholder').hidden = false;
   const canvas = $('#poseCanvas'); canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
   $('#cameraButton').classList.remove('camera-on'); $('#cameraButton').innerHTML = '<span>⌾</span> Start camera';
   $('#cameraStatus').textContent = 'Camera is off'; $('#poseBadge').classList.remove('live'); $('#poseBadge').querySelector('span:last-child').textContent = 'Camera off';
@@ -537,6 +574,10 @@ document.querySelectorAll('.mood-option').forEach((button) => button.addEventLis
   if (button.dataset.mood === 'Tight') setStatus('You reported feeling tight. Consider resting; don’t push through discomfort.', 'warning');
 }));
 $('.today-label').textContent = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+document.querySelectorAll('.nav-link').forEach((link) => link.addEventListener('click', () => {
+  document.querySelectorAll('.nav-link').forEach((item) => item.classList.remove('active'));
+  link.classList.add('active');
+}));
 window.addEventListener('beforeunload', stopCamera);
 initializeClerk().catch((error) => {
   console.error(error);
@@ -556,6 +597,161 @@ initializeClerk().catch((error) => {
   retry.addEventListener('click', () => window.location.reload());
   mount.append(message, retry);
   if (!$('#authDialog').open) $('#authDialog').showModal();
+});
+
+let latestReportData = null;
+const EXERCISE_DISPLAY = {
+  squat: 'Squat',
+  forward_lunge: 'Forward Lunge',
+  single_leg_balance: 'Single-Leg Balance',
+  wall_walk: 'Wall Walk'
+};
+
+function renderKinematicReport(pred, metrics, sourceLabel) {
+  latestReportData = { pred, metrics, sourceLabel, generatedAt: new Date().toISOString() };
+  if ($('#detectedExerciseMetric')) $('#detectedExerciseMetric').textContent = `${pred.displayName} (${Math.round(pred.confidence * 100)}%)`;
+  if ($('#romMetric')) $('#romMetric').textContent = `${metrics.primaryRom}°`;
+  if ($('#symmetryMetric')) $('#symmetryMetric').textContent = `${metrics.symmetry}%`;
+  if ($('#smoothnessMetric')) $('#smoothnessMetric').textContent = `${metrics.smoothness}`;
+  $('#repMetric').textContent = String(metrics.reps);
+
+  $('#kinematicReportPanel').hidden = false;
+  $('#downloadReportBtn').hidden = false;
+  if ($('#videoAnalysisHint')) $('#videoAnalysisHint').hidden = true;
+  $('#reportTitle').textContent = sourceLabel;
+  $('#reportExercise').textContent = `${pred.displayName} (${Math.round(pred.confidence * 100)}%)`;
+  $('#reportReps').textContent = String(metrics.reps);
+  $('#reportRom').textContent = `${metrics.primaryRom}°`;
+  $('#reportSymmetry').textContent = `${metrics.symmetry}%`;
+  $('#reportSmoothness').textContent = `${metrics.smoothness} / 100`;
+  $('#reportKneeHip').textContent = `${metrics.kneeRom}° / ${metrics.hipRom}°`;
+  $('#reportShoulder').textContent = `${metrics.shoulderRom}°`;
+  $('#reportDuration').textContent = `${metrics.durationSec}s`;
+
+  const probList = $('#reportProbList');
+  probList.replaceChildren();
+  const entries = Object.entries(pred.probabilities).sort((a, b) => b[1] - a[1]);
+  for (const [cls, prob] of entries) {
+    const pct = Math.round(prob * 100);
+    const row = document.createElement('div');
+    row.className = 'prob-row';
+    const label = document.createElement('span');
+    label.textContent = EXERCISE_DISPLAY[cls] || cls;
+    const bar = document.createElement('div');
+    bar.className = 'prob-bar';
+    const fill = document.createElement('span');
+    fill.style.width = `${pct}%`;
+    bar.append(fill);
+    const val = document.createElement('strong');
+    val.textContent = `${pct}%`;
+    row.append(label, bar, val);
+    probList.append(row);
+  }
+}
+
+$('#downloadReportBtn')?.addEventListener('click', () => {
+  if (!latestReportData) return;
+  const { pred, metrics, sourceLabel, generatedAt } = latestReportData;
+  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const rows = Object.entries(pred.probabilities)
+    .sort((a, b) => b[1] - a[1])
+    .map(([cls, p]) => `<tr><td>${esc(EXERCISE_DISPLAY[cls] || cls)}</td><td>${Math.round(p * 100)}%</td></tr>`)
+    .join('');
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Physio-Vision Clinical Report</title><style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;color:#183832}h1{margin-bottom:4px}.meta{color:#66756e;font-size:13px;margin-bottom:24px}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:20px 0}.card{background:#f5f8f2;border:1px solid #e2eadb;border-radius:10px;padding:12px}.card span{display:block;font-size:12px;color:#62756a}.card strong{font-size:20px;display:block;margin-top:4px}table{width:100%;border-collapse:collapse;margin-top:16px}td,th{text-align:left;padding:8px 10px;border-bottom:1px solid #e7ece4}</style></head><body><h1>Physio-Vision Kinematic Report</h1><p class="meta">Source: ${esc(sourceLabel)} · Generated: ${esc(new Date(generatedAt).toLocaleString())}</p><div class="grid"><div class="card"><span>Detected Exercise</span><strong>${esc(pred.displayName)} (${Math.round(pred.confidence * 100)}%)</strong></div><div class="card"><span>Repetitions</span><strong>${metrics.reps}</strong></div><div class="card"><span>Primary ROM</span><strong>${metrics.primaryRom}°</strong></div><div class="card"><span>Bilateral Symmetry</span><strong>${metrics.symmetry}%</strong></div><div class="card"><span>Smoothness Score</span><strong>${metrics.smoothness} / 100</strong></div><div class="card"><span>Knee ROM</span><strong>${metrics.kneeRom}°</strong></div><div class="card"><span>Hip ROM</span><strong>${metrics.hipRom}°</strong></div><div class="card"><span>Shoulder ROM</span><strong>${metrics.shoulderRom}°</strong></div></div><h3>Exercise Classification Confidence</h3><table><thead><tr><th>Exercise</th><th>Confidence</th></tr></thead><tbody>${rows}</tbody></table><p class="meta" style="margin-top:28px">Student prototype · Estimates are derived from 2D MediaPipe pose landmarks and are not a clinical diagnosis.</p></body></html>`;
+  const blob = new Blob([html], { type: 'text/html' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `kinematic-report-${pred.label}.html`;
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+$('#videoUpload')?.addEventListener('change', async (event) => {
+  const file = event.target.files?.[0];
+  if (!file) return;
+  if (cameraStream) stopCamera();
+  $('#liveExercise').value = 'auto-kinematic';
+  updateMovementMetrics();
+
+  const uploadLabel = $('#uploadButtonLabel');
+  uploadLabel?.classList.add('disabled');
+  $('#cameraStatus').textContent = `Analyzing "${file.name}"…`;
+  $('#poseBadge').classList.add('live');
+  $('#poseBadge').querySelector('span:last-child').textContent = 'Analyzing uploaded video…';
+  setStatus(`Loading pose model to analyze "${file.name}" on-device…`);
+
+  const video = $('#cameraVideo');
+  const objectUrl = URL.createObjectURL(file);
+  let landmarker = null;
+  try {
+    const vision = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/wasm');
+    const options = {
+      baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task' },
+      runningMode: 'VIDEO',
+      numPoses: 1
+    };
+    try { landmarker = await PoseLandmarker.createFromOptions(vision, { ...options, baseOptions: { ...options.baseOptions, delegate: 'GPU' } }); }
+    catch { landmarker = await PoseLandmarker.createFromOptions(vision, options); }
+
+    video.pause();
+    video.srcObject = null;
+    video.classList.add('uploaded-video');
+    video.muted = true;
+    video.playsInline = true;
+    video.hidden = false;
+    $('#cameraPlaceholder').hidden = true;
+    video.src = objectUrl;
+
+    await new Promise((resolve, reject) => {
+      video.onloadedmetadata = resolve;
+      video.onerror = () => reject(new Error('Could not decode video file. Try MP4 (H.264) or WebM.'));
+    });
+
+    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    if (!duration) throw new Error('Video duration could not be read.');
+
+    const sampleFps = Math.min(15, Math.max(8, Math.round(180 / Math.max(duration, 1))));
+    const step = 1 / sampleFps;
+    const frames = [];
+    for (let t = 0; t < duration; t += step) {
+      video.currentTime = t;
+      await new Promise((resolve) => { video.onseeked = resolve; });
+      const res = landmarker.detectForVideo(video, Math.round(t * 1000) + 1);
+      const pts = res.landmarks?.[0] || [];
+      if (pts.length) frames.push(pts);
+      drawPose(pts, false);
+      const pct = Math.min(99, Math.round((t / duration) * 100));
+      $('#poseBadge').querySelector('span:last-child').textContent = `Analyzing video · ${pct}%`;
+    }
+
+    if (frames.length < 10) {
+      setStatus('Not enough pose frames detected in the video. Ensure full body is visible.', 'warning');
+      $('#poseBadge').classList.remove('live');
+      $('#poseBadge').querySelector('span:last-child').textContent = 'Analysis incomplete';
+      return;
+    }
+
+    const features = extractKinematicFeatures(frames, sampleFps);
+    const pred = classifyExercise(features);
+    const metrics = computeClinicalMetrics(frames, pred.label, sampleFps);
+    renderKinematicReport(pred, metrics, `Video: ${file.name}`);
+    $('#visibilityMetric').textContent = `${frames.length} frames`;
+    $('#cameraStatus').textContent = `Analyzed "${file.name}" (${frames.length} frames)`;
+    $('#poseBadge').classList.remove('live');
+    $('#poseBadge').querySelector('span:last-child').textContent = `${pred.displayName} · ${Math.round(pred.confidence * 100)}%`;
+    setStatus(`Video analyzed: ${pred.displayName} (${Math.round(pred.confidence * 100)}%) · ${metrics.reps} reps · ROM ${metrics.primaryRom}° · Symmetry ${metrics.symmetry}%`, 'success');
+  } catch (err) {
+    console.error('Video analysis failed:', err);
+    $('#poseBadge').classList.remove('live');
+    $('#poseBadge').querySelector('span:last-child').textContent = 'Analysis failed';
+    setStatus(`Video analysis failed: ${err.message}`, 'warning');
+  } finally {
+    landmarker?.close();
+    URL.revokeObjectURL(objectUrl);
+    uploadLabel?.classList.remove('disabled');
+    event.target.value = '';
+  }
 });
 
 
