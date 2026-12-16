@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 44" width="100%" height="44" fill="none">
+  <defs>
+    <linearGradient id="pulseGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#367965" stop-opacity="0"/>
+      <stop offset="20%" stop-color="#367965" stop-opacity="0.55"/>
+      <stop offset="50%" stop-color="#86a96d" stop-opacity="1"/>
+      <stop offset="80%" stop-color="#367965" stop-opacity="0.55"/>
+      <stop offset="100%" stop-color="#367965" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <path d="M0 22 H540 L558 22 L572 8 L588 36 L602 14 L614 28 L624 22 H1200" stroke="url(#pulseGrad)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="572" cy="8" r="3" fill="#b5e388"/>
+  <circle cx="588" cy="36" r="3" fill="#367965"/>
+  <circle cx="602" cy="14" r="3" fill="#b5e388"/>
+</svg>

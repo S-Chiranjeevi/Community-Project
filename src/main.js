@@ -1,3 +1,4 @@
+import './landing.css';
 import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
 import { extractKinematicFeatures, classifyExercise } from './kinematics/classifier.js';
 import { computeClinicalMetrics } from './kinematics/metrics.js';
@@ -18,6 +19,7 @@ let neckNeutralTurn = null;
 let shoulderNeutralLift = null;
 let lastCueAt = 0;
 let kinematicFrames = [];
+const ANALYSIS_HISTORY_KEY = 'rehabrise.analysis-history.v1';
 const POSE_CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [3, 7], [0, 4], [4, 5], [5, 6], [6, 8], [9, 10],
   [11, 12], [11, 13], [13, 15], [15, 17], [15, 19], [15, 21], [17, 19],
@@ -31,6 +33,43 @@ function showToast(message) {
   toast.classList.add('show');
   clearTimeout(toastTimeout);
   toastTimeout = setTimeout(() => toast.classList.remove('show'), 3800);
+}
+let installPromptEvent = null;
+const installButtons = [...document.querySelectorAll('.install-app-button')];
+const isInstalledApp = () => window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+function refreshInstallButtons() {
+  const supported = 'serviceWorker' in navigator && window.isSecureContext;
+  for (const button of installButtons) button.hidden = !supported || isInstalledApp();
+}
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  installPromptEvent = event;
+});
+window.addEventListener('appinstalled', () => {
+  installPromptEvent = null;
+  refreshInstallButtons();
+  showToast('RehabRise was added to your device.');
+});
+for (const button of installButtons) button.addEventListener('click', async () => {
+  if (installPromptEvent) {
+    const promptEvent = installPromptEvent;
+    installPromptEvent = null;
+    await promptEvent.prompt();
+    const result = await promptEvent.userChoice;
+    if (result.outcome === 'accepted') showToast('RehabRise is being installed.');
+    refreshInstallButtons();
+    return;
+  }
+  const isAppleMobile = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  showToast(isAppleMobile
+    ? 'To install, open Share in Safari and choose Add to Home Screen.'
+    : 'Open your browser menu and choose Install app or Add to Home screen.');
+});
+refreshInstallButtons();
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((error) => console.warn('Offline app setup failed:', error));
+  });
 }
 function setStatus(message, kind = 'info') {
   const box = $('#liveFeedback');
@@ -49,6 +88,64 @@ async function api(path, options = {}) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
   return data;
+}
+
+let clerkInitError = null;
+let threeScenes = null;
+
+function enterAppWorkspace(scrollToSelector = null) {
+  document.body.classList.remove('landing-active', 'auth-required');
+  threeScenes?.setActive(false);
+  if (scrollToSelector) {
+    requestAnimationFrame(() => {
+      document.querySelector(scrollToSelector)?.scrollIntoView({ behavior: 'smooth' });
+    });
+  } else {
+    window.scrollTo({ top: 0, behavior: 'instant' });
+  }
+}
+
+function showLandingPage() {
+  if (cameraStream) stopCamera();
+  document.body.classList.add('landing-active');
+  threeScenes?.setActive(true);
+  window.scrollTo({ top: 0, behavior: 'instant' });
+}
+
+function openAuthModal(mode = 'sign-in') {
+  if (clerkInitError) {
+    $('#authModes').hidden = true;
+    $('#authHint').hidden = true;
+    $('#closeAuth').hidden = false;
+    const mount = $('#authMount');
+    mount.replaceChildren();
+    const message = document.createElement('p');
+    message.className = 'auth-error';
+    message.textContent = `Secure sign-in is unavailable here (${clerkInitError.message}). You can still explore the 3D overview or open the On-Device Pose & Video Lab.`;
+    const labBtn = document.createElement('button');
+    labBtn.className = 'primary-button';
+    labBtn.type = 'button';
+    labBtn.textContent = 'Open On-Device Pose Lab →';
+    labBtn.addEventListener('click', () => {
+      $('#authDialog').close();
+      enterAppWorkspace('#session');
+    });
+    mount.append(message, labBtn);
+    if (!$('#authDialog').open) $('#authDialog').showModal();
+    return;
+  }
+  if (!clerk) {
+    enterAppWorkspace();
+    showToast('Opened local workspace preview.');
+    return;
+  }
+  if (clerk.isSignedIn) {
+    enterAppWorkspace();
+    return;
+  }
+  $('#closeAuth').hidden = false;
+  mountAuthScreen(mode);
+  if (!$('#authDialog').open) $('#authDialog').showModal();
 }
 
 async function initializeClerk() {
@@ -100,9 +197,10 @@ function updateAuthUI(state) {
   $('#profileForm').hidden = !signedIn;
   const user = state.user;
   if (signedIn && user) {
-    document.body.classList.remove('auth-required');
+    document.body.classList.remove('auth-required', 'landing-active');
+    threeScenes?.setActive(false);
     $('#closeAuth').hidden = false;
-    $('#authDialog').close();
+    if ($('#authDialog').open) $('#authDialog').close();
     const slot = $('#userButton');
     slot.replaceChildren();
     slot.className = 'profile-button';
@@ -116,17 +214,17 @@ function updateAuthUI(state) {
     }
   } else {
     lastAuthenticatedUserId = null;
-    document.body.classList.add('auth-required');
-    document.body.classList.remove('profile-required');
-    $('#closeAuth').hidden = true;
+    document.body.classList.remove('profile-required', 'auth-required');
+    document.body.classList.add('landing-active');
+    threeScenes?.setActive(true);
+    $('#closeAuth').hidden = false;
     $('#userButton').innerHTML = '<span class="avatar">?</span><span><strong>Guest</strong><small>Sign in to save your profile</small></span>';
     $('#recommendationResult').innerHTML = '<div class="empty-recommendation">Sign in and save your profile to get started.</div>';
     mountAuthScreen('sign-in');
-    if (!$('#authDialog').open) $('#authDialog').showModal();
   }
 }
 $('#authButton').addEventListener('click', () => {
-  if (!clerk) { showToast('Clerk is still loading. Please try again in a moment.'); return; }
+  if (!clerk) { openAuthModal('sign-in'); return; }
   if (clerk.isSignedIn) {
     mountAuthScreen('profile');
   } else {
@@ -505,25 +603,185 @@ document.querySelectorAll('.nav-link').forEach((link) => link.addEventListener('
   document.querySelectorAll('.nav-link').forEach((item) => item.classList.remove('active'));
   link.classList.add('active');
 }));
-window.addEventListener('beforeunload', stopCamera);
+window.addEventListener('beforeunload', () => {
+  stopCamera();
+  threeScenes?.destroy();
+});
+
+// Initialize Three.js 3D Landing Visualizations & Interactive Controls
+(function setupLandingExperience() {
+  const heroCanvas = $('#heroThreeCanvas');
+  const jointCanvas = $('#jointShowcaseCanvas');
+  if (!heroCanvas && !jointCanvas) return;
+
+  let currentHeroExercise = 'squat';
+  let currentXRayMode = false;
+  let currentPaused = false;
+  let currentJointMode = 'knee';
+
+  import('./three/biomechanicsScene.js')
+    .then(({ initLandingThreeScenes }) => {
+      threeScenes = initLandingThreeScenes({
+        heroCanvas,
+        jointCanvas,
+        onHeroTelemetry: ({ label, angleDeg, symmetryPct }) => {
+          if ($('#lpHudAngleLabel')) $('#lpHudAngleLabel').textContent = label;
+          if ($('#lpHudAngleVal')) $('#lpHudAngleVal').textContent = `${angleDeg}°`;
+          if ($('#lpHudSymmetry')) $('#lpHudSymmetry').textContent = `${symmetryPct}%`;
+        }
+      });
+      threeScenes.setActive(document.body.classList.contains('landing-active'));
+      threeScenes.hero?.setExercise(currentHeroExercise);
+      threeScenes.hero?.setXRayMode(currentXRayMode);
+      threeScenes.hero?.setPaused(currentPaused);
+      threeScenes.joint?.setMode(currentJointMode, Number($('#lpJointSlider')?.value || 75));
+    })
+    .catch((err) => console.warn('3D scene initialization skipped:', err));
+
+  function selectHeroExercise(exKey) {
+    currentHeroExercise = exKey;
+    threeScenes?.hero?.setExercise(exKey);
+    document.querySelectorAll('[data-hero-ex]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.heroEx === exKey);
+    });
+    document.querySelectorAll('[data-sync-ex]').forEach((card) => {
+      card.classList.toggle('active', card.dataset.syncEx === exKey);
+    });
+  }
+
+  document.querySelectorAll('[data-hero-ex]').forEach((btn) => {
+    btn.addEventListener('click', () => selectHeroExercise(btn.dataset.heroEx));
+  });
+
+  document.querySelectorAll('[data-sync-ex]').forEach((card) => {
+    card.addEventListener('click', () => {
+      selectHeroExercise(card.dataset.syncEx);
+      $('#heroThreeCanvas')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  });
+
+  const xRayBtn = $('#lpXRayBtn');
+  if (xRayBtn) {
+    xRayBtn.addEventListener('click', () => {
+      currentXRayMode = !xRayBtn.classList.contains('active');
+      xRayBtn.classList.toggle('active', currentXRayMode);
+      xRayBtn.setAttribute('aria-pressed', String(currentXRayMode));
+      threeScenes?.hero?.setXRayMode(currentXRayMode);
+    });
+  }
+
+  const pauseBtn = $('#lpPause3DBtn');
+  if (pauseBtn) {
+    pauseBtn.addEventListener('click', () => {
+      currentPaused = !pauseBtn.classList.contains('active');
+      pauseBtn.classList.toggle('active', currentPaused);
+      pauseBtn.setAttribute('aria-pressed', String(currentPaused));
+      pauseBtn.textContent = currentPaused ? 'Resume' : 'Pause';
+      threeScenes?.hero?.setPaused(currentPaused);
+    });
+  }
+
+  const JOINT_CONFIG = {
+    knee: {
+      min: 0, max: 140, defaultDeg: 75,
+      canvasLabel: '3D Knee Goniometer · Move cursor to tilt',
+      presets: [
+        { label: 'Extension (10°)', deg: 10 },
+        { label: 'Gentle (65°)', deg: 65 },
+        { label: 'Target Squat (115°)', deg: 115 }
+      ],
+      zone: (d) => (d <= 25 ? 'Near Full Extension' : d <= 95 ? 'Gentle Recovery ROM' : 'Deep Flexion Range'),
+      note: '<strong>Knee Flexion (Squat & Forward Lunge):</strong> Measures hip–knee–ankle vector angle across frames. Rep counting tracks smooth flexion and extension without requiring deep pain-provoking bends.'
+    },
+    shoulder: {
+      min: 0, max: 165, defaultDeg: 85,
+      canvasLabel: '3D Shoulder Elevation · Move cursor to tilt',
+      presets: [
+        { label: 'Rest (15°)', deg: 15 },
+        { label: 'Seated Raise (75°)', deg: 75 },
+        { label: 'Wall Walk Peak (150°)', deg: 150 }
+      ],
+      zone: (d) => (d <= 35 ? 'Resting Range' : d <= 110 ? 'Comfortable Elevation' : 'Overhead Reach Zone'),
+      note: '<strong>Shoulder Elevation (Arm Raise & Wall Walk):</strong> Tracks hip–shoulder–elbow angle in 3D world space. Wide hysteresis counts comfortable partial raises while warning against sudden asymmetric strain.'
+    },
+    neck: {
+      min: -60, max: 60, defaultDeg: 28,
+      canvasLabel: '3D Cervical Rotation · Move cursor to tilt',
+      presets: [
+        { label: 'Left (-40°)', deg: -40 },
+        { label: 'Center (0°)', deg: 0 },
+        { label: 'Right (+40°)', deg: 40 }
+      ],
+      zone: (d) => (Math.abs(d) <= 12 ? 'Neutral Alignment' : Math.abs(d) <= 45 ? 'Gentle Turn Range' : 'End-Range Turn'),
+      note: '<strong>Cervical Rotation (Gentle Head Turns):</strong> Approximates horizontal head turn and lateral tilt relative to ear and shoulder landmarks, pausing cues if excessive tilt is detected.'
+    }
+  };
+
+  const slider = $('#lpJointSlider');
+  const degDisplay = $('#lpJointDegDisplay');
+  const zoneBadge = $('#lpJointZoneBadge');
+  const noteBox = $('#lpJointNote');
+  const canvasLabel = $('#lpJointCanvasLabel');
+  const presetBtns = document.querySelectorAll('[data-preset]');
+
+  function syncJointUI(deg) {
+    const cfg = JOINT_CONFIG[currentJointMode];
+    const num = Number(deg);
+    if (degDisplay) degDisplay.textContent = `${num > 0 && currentJointMode === 'neck' ? '+' : ''}${num}°`;
+    if (zoneBadge) zoneBadge.textContent = cfg.zone(num);
+    threeScenes?.joint?.setAngle(num);
+  }
+
+  function setJointMode(mode) {
+    currentJointMode = mode;
+    const cfg = JOINT_CONFIG[mode];
+    document.querySelectorAll('[data-joint-mode]').forEach((t) => {
+      t.classList.toggle('active', t.dataset.jointMode === mode);
+    });
+    if (slider) {
+      slider.min = String(cfg.min);
+      slider.max = String(cfg.max);
+      slider.value = String(cfg.defaultDeg);
+    }
+    if (noteBox) noteBox.innerHTML = cfg.note;
+    if (canvasLabel) canvasLabel.textContent = cfg.canvasLabel;
+    presetBtns.forEach((btn, idx) => {
+      const p = cfg.presets[idx];
+      if (!p) return;
+      btn.textContent = p.label;
+      btn.dataset.presetDeg = String(p.deg);
+    });
+    threeScenes?.joint?.setMode(mode, cfg.defaultDeg);
+    syncJointUI(cfg.defaultDeg);
+  }
+
+  document.querySelectorAll('[data-joint-mode]').forEach((tab) => {
+    tab.addEventListener('click', () => setJointMode(tab.dataset.jointMode));
+  });
+  slider?.addEventListener('input', (e) => syncJointUI(e.target.value));
+  presetBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const deg = Number(btn.dataset.presetDeg || 45);
+      if (slider) slider.value = String(deg);
+      syncJointUI(deg);
+    });
+  });
+  setJointMode('knee');
+
+  $('#lpSignInBtn')?.addEventListener('click', () => openAuthModal('sign-in'));
+  $('#lpGetStartedBtn')?.addEventListener('click', () => openAuthModal('sign-up'));
+  $('#lpHeroStartBtn')?.addEventListener('click', () => openAuthModal('sign-up'));
+  $('#lpFooterStartBtn')?.addEventListener('click', () => openAuthModal('sign-up'));
+  $('#lpPreviewLabBtn')?.addEventListener('click', () => enterAppWorkspace('#session'));
+  $('#lpFooterLabBtn')?.addEventListener('click', () => enterAppWorkspace('#session'));
+  $('#backToLandingBtn')?.addEventListener('click', showLandingPage);
+})();
+
 initializeClerk().catch((error) => {
-  console.error(error);
-  document.body.classList.add('auth-required');
-  $('#authModes').hidden = true;
-  $('#authHint').hidden = true;
-  $('#closeAuth').hidden = true;
-  const mount = $('#authMount');
-  mount.replaceChildren();
-  const message = document.createElement('p');
-  message.className = 'auth-error';
-  message.textContent = `We couldn’t connect to secure sign-in. ${error.message}`;
-  const retry = document.createElement('button');
-  retry.className = 'primary-button';
-  retry.type = 'button';
-  retry.textContent = 'Try again';
-  retry.addEventListener('click', () => window.location.reload());
-  mount.append(message, retry);
-  if (!$('#authDialog').open) $('#authDialog').showModal();
+  console.warn('Clerk initialization skipped/failed:', error);
+  clerkInitError = error;
+  $('#authButton').textContent = 'Sign in unavailable';
+  $('#signInNotice').textContent = 'Secure sign-in could not connect right now. On-device camera & video analysis remain available.';
 });
 
 let latestReportData = null;
@@ -575,6 +833,41 @@ function renderKinematicReport(pred, metrics, sourceLabel) {
     probList.append(row);
   }
 }
+
+function readAnalysisHistory() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(ANALYSIS_HISTORY_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed.filter((item) => item && typeof item.title === 'string' && typeof item.createdAt === 'string').slice(0, 10) : [];
+  } catch { return []; }
+}
+function renderAnalysisHistory() {
+  const root = $('#analysisHistory');
+  if (!root) return;
+  root.replaceChildren();
+  const history = readAnalysisHistory();
+  if (!history.length) {
+    const empty = document.createElement('p'); empty.className = 'history-empty';
+    empty.textContent = 'Your completed video analyses will appear here.'; root.append(empty); return;
+  }
+  for (const item of history) {
+    const row = document.createElement('div'); row.className = 'history-item';
+    const name = document.createElement('strong'); name.textContent = item.title;
+    const detail = document.createElement('span');
+    detail.textContent = `${item.exercise} · ${item.reps} reps · ${item.rom}° ROM · ${new Date(item.createdAt).toLocaleString()}`;
+    row.append(name, detail); root.append(row);
+  }
+}
+function saveAnalysisHistory(pred, metrics, fileName) {
+  const item = { title: fileName.slice(0, 120), exercise: pred.displayName, reps: metrics.reps, rom: metrics.primaryRom, createdAt: new Date().toISOString() };
+  try { localStorage.setItem(ANALYSIS_HISTORY_KEY, JSON.stringify([item, ...readAnalysisHistory()].slice(0, 10))); }
+  catch { showToast('Analysis completed, but browser storage is unavailable.'); }
+  renderAnalysisHistory();
+}
+$('#clearHistoryButton')?.addEventListener('click', () => {
+  try { localStorage.removeItem(ANALYSIS_HISTORY_KEY); } catch { /* History remains unavailable in restricted storage modes. */ }
+  renderAnalysisHistory();
+});
+renderAnalysisHistory();
 
 $('#downloadReportBtn')?.addEventListener('click', () => {
   if (!latestReportData) return;
@@ -663,6 +956,7 @@ $('#videoUpload')?.addEventListener('change', async (event) => {
     const pred = classifyExercise(features);
     const metrics = computeClinicalMetrics(frames, pred.label, sampleFps);
     renderKinematicReport(pred, metrics, `Video: ${file.name}`);
+    saveAnalysisHistory(pred, metrics, file.name);
     $('#visibilityMetric').textContent = `${frames.length} frames`;
     $('#cameraStatus').textContent = `Analyzed "${file.name}" (${frames.length} frames)`;
     $('#poseBadge').classList.remove('live');
