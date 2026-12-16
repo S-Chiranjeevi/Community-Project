@@ -1,4 +1,5 @@
 import express from 'express';
+import { pathToFileURL } from 'url';
 import { clerkMiddleware, clerkClient, getAuth } from '@clerk/express';
 import { GoogleGenAI } from '@google/genai';
 import dotenv from 'dotenv';
@@ -6,111 +7,365 @@ import dotenv from 'dotenv';
 dotenv.config();
 const app = express();
 const port = Number(process.env.PORT || 3000);
-const ai = process.env.GEMINI_API_KEY ? new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY }) : null;
 const recommendationRequests = new Map();
+const localDemoProfiles = new Map();
+
+export function isPlaceholderValue(value) {
+  if (typeof value !== 'string') return true;
+  const trimmed = value.trim();
+  if (trimmed.length < 8) return true;
+  return /^(your_|paste_|example|changeme|<)/i.test(trimmed);
+}
+
+const clerkPublishableKey = isPlaceholderValue(process.env.VITE_CLERK_PUBLISHABLE_KEY)
+  ? ''
+  : process.env.VITE_CLERK_PUBLISHABLE_KEY.trim();
+const clerkSecretKey = isPlaceholderValue(process.env.CLERK_SECRET_KEY)
+  ? ''
+  : process.env.CLERK_SECRET_KEY.trim();
+export const clerkEnabled = Boolean(clerkPublishableKey && clerkSecretKey);
+
+function getGeminiClient() {
+  const key = process.env.GEMINI_API_KEY;
+  return isPlaceholderValue(key) ? null : new GoogleGenAI({ apiKey: key.trim() });
+}
 
 app.use(express.json({ limit: '32kb' }));
-app.use(clerkMiddleware({ publishableKey: process.env.VITE_CLERK_PUBLISHABLE_KEY }));
+if (clerkEnabled) {
+  app.use(clerkMiddleware({ publishableKey: clerkPublishableKey }));
+}
 app.use(express.static('dist'));
-app.get('/api/config', (_req, res) => res.json({ clerkPublishableKey: process.env.VITE_CLERK_PUBLISHABLE_KEY || '' }));
+
+app.get('/api/config', (_req, res) => {
+  res.json({
+    clerkPublishableKey,
+    clerkEnabled,
+    geminiConfigured: !isPlaceholderValue(process.env.GEMINI_API_KEY),
+  });
+});
 
 function signedIn(req, res, next) {
+  if (!clerkEnabled) {
+    req.userId = 'local-demo-user';
+    next();
+    return;
+  }
   const { userId } = getAuth(req);
   if (!userId) return res.status(401).json({ error: 'Sign in to continue.' });
   req.userId = userId;
   next();
 }
 
-const allowedExercises = [
-  { id: 'shoulder-rolls', name: 'Gentle shoulder rolls', region: 'shoulder', level: 'gentle', description: 'Small, slow shoulder circles while seated.' },
-  { id: 'seated-arm-raise', name: 'Seated arm raise', region: 'shoulder', level: 'gentle', description: 'Raise one arm in front only through a comfortable range.' },
-  { id: 'neck-range', name: 'Gentle neck range of motion', region: 'neck', level: 'gentle', description: 'Small, pain-free turns while seated; no pulling or forcing.' },
-  { id: 'ankle-pumps', name: 'Seated ankle pumps', region: 'ankles', level: 'gentle', description: 'Slowly point and flex the feet while seated.' },
-  { id: 'seated-march', name: 'Seated marching', region: 'knee', level: 'gentle', description: 'Alternate small knee lifts while seated.' },
-  { id: 'breathing', name: 'Comfortable paced breathing', region: 'whole-body', level: 'rest', description: 'A relaxed breathing pause; do not hold your breath.' }
+export const allowedExercises = [
+  { id: 'shoulder-rolls', liveMode: 'shoulder-rolls', name: 'Gentle shoulder rolls', region: 'shoulder', regions: ['shoulder', 'neck'], level: 'gentle', seatedOk: true, description: 'Small, slow shoulder lifts and rolls while seated.' },
+  { id: 'seated-arm-raise', liveMode: 'shoulder_flexion', name: 'Front arm raise (seated or standing)', region: 'shoulder', regions: ['shoulder'], level: 'gentle', seatedOk: true, description: 'Raise one arm straight in front through a comfortable range.' },
+  { id: 'shoulder_abduction', liveMode: 'shoulder_abduction', name: 'Lateral arm raise (one or both arms)', region: 'shoulder', regions: ['shoulder'], level: 'gentle', seatedOk: true, description: 'Raise one or both arms smoothly out to the side with soft elbows.' },
+  { id: 'bilateral_front_raise', liveMode: 'bilateral_front_raise', name: 'Two-arm front raise', region: 'shoulder', regions: ['shoulder'], level: 'gentle', seatedOk: true, description: 'Lift both arms evenly in front together at a steady pace.' },
+  { id: 'shoulder_scaption', liveMode: 'shoulder_scaption', name: 'Shoulder scaption raise', region: 'shoulder', regions: ['shoulder'], level: 'gentle', seatedOk: true, description: 'Raise your arm slightly angled forward (~30°) in a pain-free arc.' },
+  { id: 'shoulder_rotation', liveMode: 'shoulder_rotation', name: 'Shoulder internal / external rotation', region: 'shoulder', regions: ['shoulder', 'elbow'], level: 'gentle', seatedOk: true, description: 'Keep elbow bent near 90° at your side and rotate forearm smoothly.' },
+  { id: 'shoulder_extension', liveMode: 'shoulder_extension', name: 'Gentle shoulder extension', region: 'shoulder', regions: ['shoulder'], level: 'gentle', seatedOk: true, description: 'Press a straight arm gently backward beside your hip.' },
+  { id: 'elbow_flexion', liveMode: 'elbow_flexion', name: 'Bicep curl (one or both arms)', region: 'elbow', regions: ['elbow'], level: 'gentle', seatedOk: true, description: 'Curl one or both forearms smoothly toward your shoulders.' },
+  { id: 'arm_vw', liveMode: 'arm_vw', name: 'Overhead V-to-W scapular raise', region: 'shoulder', regions: ['shoulder', 'elbow', 'back'], level: 'moderate', seatedOk: true, description: 'Reach arms overhead into a V, then pull elbows down into a W.' },
+  { id: 'shoulder_press', liveMode: 'shoulder_press', name: 'Overhead shoulder press', region: 'shoulder', regions: ['shoulder', 'elbow'], level: 'moderate', seatedOk: true, description: 'Press smoothly overhead from shoulder height while bracing core.' },
+  { id: 'tricep_extensions', liveMode: 'tricep_extensions', name: 'Overhead tricep extension', region: 'elbow', regions: ['elbow', 'shoulder'], level: 'moderate', seatedOk: true, description: 'Extend forearms overhead with upper arms steady beside head.' },
+  { id: 'dumbbell_rows', liveMode: 'dumbbell_rows', name: 'Bent-over row', region: 'back', regions: ['back', 'shoulder', 'elbow'], level: 'moderate', seatedOk: false, description: 'Hinge slightly at hips with flat back and pull elbows evenly back.' },
+  { id: 'neck-range', liveMode: 'neck-range', name: 'Gentle neck range of motion', region: 'neck', regions: ['neck'], level: 'gentle', seatedOk: true, description: 'Small, pain-free turns while seated; no pulling or forcing.' },
+  { id: 'ankle-pumps', liveMode: null, name: 'Seated ankle pumps', region: 'ankle', regions: ['ankle'], level: 'gentle', seatedOk: true, description: 'Slowly point and flex the feet while seated.' },
+  { id: 'high_knee_march', liveMode: 'high_knee_march', name: 'High-knee march / hurdle step', region: 'knee', regions: ['knee', 'hip'], level: 'gentle', seatedOk: false, description: 'Alternate controlled knee lifts while standing tall.' },
+  { id: 'leg_abduction', liveMode: 'leg_abduction', name: 'Standing hip / leg abduction', region: 'hip', regions: ['hip'], level: 'gentle', seatedOk: false, description: 'Lift a straight leg gently out to the side with upright posture.' },
+  { id: 'side_tap', liveMode: 'side_tap', name: 'Lateral side tap', region: 'ankle', regions: ['hip', 'knee', 'ankle'], level: 'gentle', seatedOk: false, description: 'Tap one foot smoothly out to the side and return to center.' },
+  { id: 'straight_leg_raise', liveMode: 'straight_leg_raise', name: 'Straight leg raise', region: 'hip', regions: ['hip', 'knee'], level: 'gentle', seatedOk: true, description: 'Lift a straight leg comfortably forward while keeping torso tall.' },
+  { id: 'sit_to_stand', liveMode: 'sit_to_stand', name: 'Sit-to-stand', region: 'knee', regions: ['knee', 'hip'], level: 'gentle', seatedOk: false, description: 'Rise smoothly from a chair to standing with controlled posture.' },
+  { id: 'squat', liveMode: 'squat', name: 'Bodyweight squat', region: 'knee', regions: ['knee', 'hip', 'back'], level: 'moderate', seatedOk: false, description: 'Lower hips comfortably as if sitting into a chair, chest lifted.' },
+  { id: 'forward_lunge', liveMode: 'forward_lunge', name: 'Forward lunge', region: 'knee', regions: ['knee', 'hip'], level: 'moderate', seatedOk: false, description: 'Step forward smoothly with tall torso and front knee over ankle.' },
+  { id: 'side_lunge', liveMode: 'side_lunge', name: 'Side lunge', region: 'hip', regions: ['hip', 'knee'], level: 'moderate', seatedOk: false, description: 'Step wide to the side, bending stepping knee over your foot.' },
+  { id: 'push_up', liveMode: 'push_up', name: 'Push-up (wall, table, or floor)', region: 'elbow', regions: ['shoulder', 'elbow', 'wrist', 'back'], level: 'moderate', seatedOk: false, description: 'Keep torso aligned as you lower chest toward support and press up.' },
+  { id: 'situps', liveMode: 'situps', name: 'Sit-up / core crunch', region: 'back', regions: ['back', 'hip'], level: 'moderate', seatedOk: false, description: 'Curl upper torso gently upward from bent-knee floor position.' },
+  { id: 'jumping_jacks', liveMode: 'jumping_jacks', name: 'Jumping jacks', region: 'whole-body', regions: ['shoulder', 'knee', 'ankle', 'hip'], level: 'vigorous', seatedOk: false, description: 'Full-body jumping jacks landing softly with symmetric arms.' },
+  { id: 'breathing', liveMode: null, name: 'Comfortable paced breathing', region: 'whole-body', regions: ['whole-body'], level: 'rest', seatedOk: true, description: 'A relaxed breathing pause; never hold your breath.' },
 ];
-const regionAliases = {
-  knee: /knee|acl|anterior cruciate|meniscus|mcl|pcl|patella/i,
-  shoulder: /shoulder|rotator cuff|labrum/i,
-  hip: /hip|groin/i,
-  ankle: /ankle|achilles|foot/i,
-  neck: /neck|cervical/i,
-  back: /back|spine|lumbar/i,
-  elbow: /elbow/i,
-  wrist: /wrist|hand/i
+
+export const regionAliases = {
+  knee: /knee|acl|anterior cruciate|meniscus|mcl|pcl|lcl|patella|patellar|runner'?s knee|jumper'?s knee|chondromalacia/i,
+  shoulder: /shoulder|rotator cuff|impingement|labrum|frozen shoulder|ac joint|clavicle|deltoid|bursitis/i,
+  hip: /hip|groin|it band|iliotibial|piriformis|hip flexor|glute|sciatica/i,
+  ankle: /ankle|achilles|foot|feet|plantar|shin splint|calf/i,
+  neck: /neck|cervical|whiplash|stiff neck/i,
+  back: /back|spine|lumbar|thoracic|sciatica|disc|herniated|bulging|lumbago|scoliosis/i,
+  elbow: /elbow|tennis elbow|golfer'?s elbow|tendonitis|tendinitis/i,
+  wrist: /wrist|hand|carpal tunnel|thumb|finger/i,
 };
-function affectedRegions(profile) {
-  const source = `${profile?.injuries || ''} ${profile?.medicalHistory || ''}`.toLowerCase();
+
+const VALID_JOINTS = ['knee', 'shoulder', 'hip', 'ankle', 'neck', 'back', 'elbow', 'wrist'];
+const SYMPTOM_CUE_PATTERN = /\b(pain(?:s|ful)?|ache[sd]?|aching|sore(?:ness)?|stiff(?:ness)?|hurt(?:s|ing)?|injur(?:y|ed|ies)|tear(?:s|ing)?|torn|sprain(?:ed|s)?|strain(?:ed|s)?|swoll(?:en)?|swelling|tight(?:ness)?|discomfort|pinch(?:ed|es|ing)?|weak(?:ness)?|surg(?:ery|ical)|tend[io]n(?:itis|opathy)?|arthr(?:itis|itic)|impingement|sciatica|bad|avoid(?:ing)?|sensitiv(?:e|ity)|spasm(?:s|ing)?|burn(?:s|ing)?|cramp(?:s|ing)?|recover(?:y|ing))\b/i;
+const RED_FLAG_PATTERN = /\b(chest pain|shortness of breath|dizz(?:y|iness)|vertigo|faint(?:ing)?|numbness|tingling|pins and needles|loss of sensation|sudden weakness|severe pain|sharp(?:est)? pain|unbearable|locked joint|giving way|buckl(?:e|ing)|fever|post[- ]?op|just had surgery|recent surgery|fresh fracture|broken bone|dislocat(?:ed|ion)|achilles rupture|concussion|head injury)\b|\b(?:[7-9]|10)\s*\/\s*10\b/i;
+
+export function affectedRegions(profile, requirements = '') {
+  const historySource = `${profile?.injuries || ''} ${profile?.medicalHistory || ''}`.toLowerCase();
   const regions = new Set();
-  for (const [region, pattern] of Object.entries(regionAliases)) if (pattern.test(source)) regions.add(region);
-  for (const region of profile?.affectedJoints || []) if (['knee','shoulder','hip','ankle','neck','back','elbow','wrist'].includes(region)) regions.add(region);
+  for (const [region, pattern] of Object.entries(regionAliases)) {
+    if (pattern.test(historySource)) regions.add(region);
+  }
+  for (const region of profile?.affectedJoints || []) {
+    if (VALID_JOINTS.includes(region)) regions.add(region);
+  }
+
+  // Only treat body regions in goals/requirements as protected if paired with pain/injury/avoidance cues
+  const contextualText = `${profile?.goals || ''}. ${requirements || ''}`;
+  for (const clause of contextualText.split(/[.,;!?\n]+|\b(?:but|except|without|and want|i want|looking for|need)\b/i)) {
+    if (!SYMPTOM_CUE_PATTERN.test(clause)) continue;
+    for (const [region, pattern] of Object.entries(regionAliases)) {
+      if (pattern.test(clause)) regions.add(region);
+    }
+  }
   return regions;
 }
-function usableExercises(profile) {
-  const affected = affectedRegions(profile);
-  return allowedExercises.filter((exercise) => exercise.region === 'whole-body' || !affected.has(exercise.region));
+
+export function evaluateSafetyGate(profile, requirements = '', dailyCheckin = '') {
+  const historyText = `${profile?.injuries || ''} ${profile?.medicalHistory || ''}`;
+  const combinedText = `${historyText} ${profile?.goals || ''} ${requirements || ''}`;
+  const hasUnspecifiedLigamentInjury = /ligament (tear|injury)|torn ligament/i.test(combinedText) && affectedRegions(profile, requirements).size === 0;
+  const hasRedFlagSymptom = RED_FLAG_PATTERN.test(combinedText);
+
+  if (
+    ['moderate', 'severe'].includes(profile?.painLevel)
+    || profile?.surgeryStatus === 'recent'
+    || hasUnspecifiedLigamentInjury
+    || hasRedFlagSymptom
+  ) {
+    return {
+      needsClinicianReview: true,
+      summary: 'Based on the symptoms or recovery history you shared, a qualified physiotherapist or clinician should review your needs before attempting guided exercises.',
+      exercises: [],
+      cautions: [
+        hasRedFlagSymptom
+          ? 'Possible red-flag symptom detected (such as severe/sharp pain, dizziness, chest symptoms, numbness, or acute injury).'
+          : 'This prototype cannot safely plan post-surgical rehab or moderate-to-severe discomfort.',
+        'Rest and seek in-person medical assessment before starting new movements.',
+      ],
+    };
+  }
+  return null;
+}
+
+export function usableExercises(profile, requirements = '', dailyCheckin = '') {
+  const affected = affectedRegions(profile, requirements);
+  const goalAndReq = `${profile?.goals || ''} ${requirements || ''}`;
+  const seatedOnly = /\b(seated|chair|sitting|desk|wheelchair|cannot stand|non[- ]?weight[- ]?bearing)\b/i.test(goalAndReq);
+  const noFloor = /\b(no floor|avoid floor|can'?t kneel|standing only|on feet)\b/i.test(goalAndReq);
+  const gentleRequested = profile?.painLevel === 'mild'
+    || profile?.surgeryStatus === 'previous'
+    || dailyCheckin === 'Tight'
+    || /\b(gentle|mild|easy|low[- ]impact|rehab|recovery|beginner|stiff|tight|warmup|warm-up)\b/i.test(goalAndReq);
+
+  const filterList = (allowModerate, allowVigorous) => allowedExercises.filter((exercise) => {
+    const regs = exercise.regions || [exercise.region];
+    if (!regs.includes('whole-body') && !regs.every((r) => !affected.has(r))) return false;
+    if (seatedOnly && !exercise.seatedOk) return false;
+    if (noFloor && (exercise.id === 'situps' || exercise.id === 'push_up')) return false;
+    if (exercise.level === 'vigorous' && !allowVigorous) return false;
+    if (exercise.level === 'moderate' && !allowModerate) return false;
+    return true;
+  });
+
+  if (profile?.painLevel === 'mild' || profile?.surgeryStatus === 'previous' || dailyCheckin === 'Tight') {
+    return filterList(false, false);
+  }
+  if (gentleRequested) {
+    const gentleOnly = filterList(false, false);
+    if (gentleOnly.some((e) => e.region !== 'whole-body')) return gentleOnly;
+    return filterList(true, false);
+  }
+  return filterList(true, true);
+}
+
+async function callGeminiWithFallback(client, prompt) {
+  const candidates = [...new Set([
+    process.env.GEMINI_MODEL?.trim(),
+    'gemini-3.8-flash',
+    'gemini-3.7-flash',
+    'gemini-3.5-flash',
+  ].filter(Boolean))];
+
+  let lastError;
+  for (const model of candidates) {
+    try {
+      const response = await client.models.generateContent({
+        model,
+        contents: prompt,
+        config: { responseMimeType: 'application/json', temperature: 0.2 },
+      });
+      return { response, model };
+    } catch (err) {
+      lastError = err;
+      const msg = String(err?.message || err);
+      // Do not retry other models when key is invalid or unauthorized
+      if (/401|403|API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(msg)) {
+        err.isInvalidKey = true;
+        throw err;
+      }
+      if (!/404|NOT_FOUND|deprecated|no longer supported|not found for API version/i.test(msg)) {
+        throw err;
+      }
+    }
+  }
+  throw lastError;
 }
 
 app.get('/api/profile', signedIn, async (req, res) => {
+  if (!clerkEnabled) {
+    res.json({ profile: localDemoProfiles.get(req.userId) || null, demoMode: true });
+    return;
+  }
   try {
     const user = await clerkClient.users.getUser(req.userId);
-    res.json({ profile: user.privateMetadata?.rehabProfile || null });
+    res.json({ profile: user.privateMetadata?.rehabProfile || null, demoMode: false });
   } catch (error) {
     console.error('Profile read failed:', error.message);
     res.status(502).json({ error: 'Could not load your profile from Clerk.' });
   }
 });
+
 app.put('/api/profile', signedIn, async (req, res) => {
   const { goals, affectedJoints, injuries, medicalHistory, surgeryStatus, painLevel } = req.body || {};
-  if (typeof goals !== 'string' || goals.length > 500 || typeof injuries !== 'string' || injuries.length > 500 || typeof medicalHistory !== 'string' || medicalHistory.length > 1000) return res.status(400).json({ error: 'Please keep profile details within the field limits.' });
-  if (!Array.isArray(affectedJoints) || affectedJoints.some((joint) => !['knee','shoulder','hip','ankle','neck','back','elbow','wrist'].includes(joint))) return res.status(400).json({ error: 'Choose valid affected joint areas.' });
-  if (!['none','previous','recent','unsure'].includes(surgeryStatus) || !['none','mild','moderate','severe','unsure'].includes(painLevel)) return res.status(400).json({ error: 'Choose valid recovery details.' });
-  const profile = { goals: goals.trim(), affectedJoints, injuries: injuries.trim(), medicalHistory: medicalHistory.trim(), surgeryStatus, painLevel, updatedAt: new Date().toISOString() };
+  if (typeof goals !== 'string' || goals.length > 500 || typeof injuries !== 'string' || injuries.length > 500 || typeof medicalHistory !== 'string' || medicalHistory.length > 1000) {
+    return res.status(400).json({ error: 'Please keep profile details within the field limits.' });
+  }
+  if (!Array.isArray(affectedJoints) || affectedJoints.some((joint) => !VALID_JOINTS.includes(joint))) {
+    return res.status(400).json({ error: 'Choose valid affected joint areas.' });
+  }
+  if (!['none', 'previous', 'recent', 'unsure'].includes(surgeryStatus) || !['none', 'mild', 'moderate', 'severe', 'unsure'].includes(painLevel)) {
+    return res.status(400).json({ error: 'Choose valid recovery details.' });
+  }
+  const profile = {
+    goals: goals.trim(),
+    affectedJoints,
+    injuries: injuries.trim(),
+    medicalHistory: medicalHistory.trim(),
+    surgeryStatus,
+    painLevel,
+    updatedAt: new Date().toISOString(),
+  };
+  if (!clerkEnabled) {
+    localDemoProfiles.set(req.userId, profile);
+    return res.json({ profile, demoMode: true });
+  }
   try {
     await clerkClient.users.updateUserMetadata(req.userId, { privateMetadata: { rehabProfile: profile } });
-    res.json({ profile });
+    res.json({ profile, demoMode: false });
   } catch (error) {
     console.error('Profile save failed:', error.message);
     res.status(502).json({ error: 'Could not save your profile to Clerk.' });
   }
 });
+
 app.post('/api/recommend', signedIn, async (req, res) => {
   const now = Date.now();
   const recent = (recommendationRequests.get(req.userId) || []).filter((timestamp) => now - timestamp < 60_000);
   if (recent.length >= 8) return res.status(429).json({ error: 'Please wait a minute before requesting more suggestions.' });
-  recent.push(now); recommendationRequests.set(req.userId, recent);
-  if (!ai) return res.status(503).json({ error: 'Gemini is not configured. Add GEMINI_API_KEY to your local .env file.' });
-  const { requirements, consentToGemini } = req.body || {};
+  recent.push(now);
+  recommendationRequests.set(req.userId, recent);
+
+  const aiClient = getGeminiClient();
+  if (!aiClient) {
+    return res.status(503).json({
+      error: 'Gemini API key is missing or still set to a placeholder. Create a key at aistudio.google.com/apikey, paste it into GEMINI_API_KEY in .env, and restart the server.',
+    });
+  }
+
+  const { requirements, consentToGemini, dailyCheckin = '' } = req.body || {};
   if (consentToGemini !== true) return res.status(400).json({ error: 'Please confirm before sharing your health profile with Gemini.' });
-  if (typeof requirements !== 'string' || requirements.trim().length < 4 || requirements.length > 500) return res.status(400).json({ error: 'Describe what you want help with (4–500 characters).' });
+  if (typeof requirements !== 'string' || requirements.trim().length < 4 || requirements.length > 500) {
+    return res.status(400).json({ error: 'Describe what you want help with (4–500 characters).' });
+  }
+
   try {
-    const user = await clerkClient.users.getUser(req.userId);
-    const profile = user.privateMetadata?.rehabProfile;
-    if (!profile) return res.status(400).json({ error: 'Save your movement profile first.' });
-    const historyText = `${profile.injuries || ''} ${profile.medicalHistory || ''}`;
-    const hasUnspecifiedLigamentInjury = /ligament (tear|injury)|torn ligament/i.test(historyText) && affectedRegions(profile).size === 0;
-    if (['moderate', 'severe'].includes(profile.painLevel) || profile.surgeryStatus === 'recent' || hasUnspecifiedLigamentInjury) {
-      return res.json({ needsClinicianReview: true, summary: 'Based on the symptoms or history in your profile, a physiotherapist should review your needs before this demo suggests exercises.', exercises: [], cautions: ['This demo cannot assess post-surgical recovery or moderate to severe discomfort.'] });
+    let profile;
+    if (!clerkEnabled) {
+      profile = localDemoProfiles.get(req.userId);
+    } else {
+      const user = await clerkClient.users.getUser(req.userId);
+      profile = user.privateMetadata?.rehabProfile;
     }
-    const catalog = usableExercises(profile);
-    if (!catalog.some((exercise) => exercise.region !== 'whole-body')) return res.status(422).json({ error: 'Your current profile needs review by a physiotherapist before this demo can suggest movement exercises.' });
-    const prompt = `You are a cautious exercise-planning assistant for a student rehabilitation demo. This is NOT medical advice. Choose up to 3 options only from the allowed catalog below. Never invent exercises, sets, repetitions, or treatment claims. If symptoms are severe, recent surgery is reported, the user's request conflicts with their history, or there is not enough information, return needsClinicianReview=true and no exercises. Do not diagnose. Keep intensity gentle and explain limitations. User goal: ${requirements.trim()}\nUser profile: ${JSON.stringify(profile)}\nAllowed catalog: ${JSON.stringify(catalog)}\nReturn ONLY JSON: {"needsClinicianReview": boolean, "summary": string, "exercises": [{"id": string, "reason": string, "durationMinutes": number, "cue": string}], "cautions": [string]}. Every exercise id must exist in the catalog. durationMinutes must be 1-5. Keep cues simple; never tell users to push through pain.`;
-    const response = await ai.models.generateContent({ model: process.env.GEMINI_MODEL || 'gemini-3.8-flash', contents: prompt, config: { responseMimeType: 'application/json', temperature: 0.2 } });
-    const raw = response.text?.trim();
-    const result = JSON.parse(raw?.replace(/^```(?:json)?\s*|\s*```$/g, '') || '{}');
+    if (!profile) return res.status(400).json({ error: 'Save your movement profile first.' });
+
+    const checkin = ['Tight', 'Okay', 'Good', 'Great'].includes(dailyCheckin) ? dailyCheckin : '';
+    const reviewGate = evaluateSafetyGate(profile, requirements, checkin);
+    if (reviewGate) return res.json(reviewGate);
+
+    const catalog = usableExercises(profile, requirements, checkin);
+    if (!catalog.some((exercise) => exercise.region !== 'whole-body')) {
+      return res.json({
+        needsClinicianReview: true,
+        summary: 'Your protected regions and preferences leave no safe active demo exercises without personalized supervision.',
+        exercises: [],
+        cautions: ['Please consult a physiotherapist for tailored safe movements around all affected joints.'],
+      });
+    }
+
+    const protectedList = [...affectedRegions(profile, requirements)];
+    const prompt = [
+      'You are an evidence-informed physiotherapy exercise selector for an educational rehab web app. This is NOT medical diagnosis.',
+      'Select up to 3 DISTINCT exercises ONLY from Allowed catalog IDs that best match the user request, protected joints, posture preference (seated vs standing), and current comfort.',
+      'CRITICAL RULES:',
+      '- Never invent an exercise ID outside Allowed catalog.',
+      '- If symptoms indicate acute/severe pathology or conflict with every remaining movement, set needsClinicianReview=true and exercises=[].',
+      '- Tailor reason, suggestedReps (conservative, e.g. "5-8 slow reps" or "30-45 sec"), cue (form alignment), and stopIf (specific symptom warning) directly to the user request and history.',
+      '- Never encourage pushing through pain.',
+      `User request today: ${requirements.trim()}`,
+      `Today check-in feeling: ${checkin || 'Not reported'}`,
+      `Detected protected regions to avoid loading: ${JSON.stringify(protectedList)}`,
+      `Saved user profile: ${JSON.stringify(profile)}`,
+      `Allowed catalog: ${JSON.stringify(catalog)}`,
+      'Return strictly JSON matching: {"needsClinicianReview": boolean, "summary": string, "exercises": [{"id": string, "reason": string, "durationMinutes": number, "suggestedReps": string, "cue": string, "stopIf": string}], "cautions": [string]}',
+    ].join('\n');
+
+    const { response, model } = await callGeminiWithFallback(aiClient, prompt);
+    const raw = response.text?.trim() || '{}';
+    const result = JSON.parse(raw.replace(/^```(?:json)?\s*|\s*```$/g, ''));
     const allowed = new Map(catalog.map((exercise) => [exercise.id, exercise]));
-    const exercises = Array.isArray(result.exercises) ? result.exercises.slice(0, 3).flatMap((exercise) => {
-      const source = allowed.get(exercise.id);
-      if (!source) return [];
-      return [{ ...source, reason: String(exercise.reason || '').slice(0, 240), durationMinutes: Math.max(1, Math.min(5, Number(exercise.durationMinutes) || 2)), cue: String(exercise.cue || source.description).slice(0, 220) }];
-    }) : [];
-    res.json({ needsClinicianReview: Boolean(result.needsClinicianReview), summary: String(result.summary || '').slice(0, 500), exercises: result.needsClinicianReview ? [] : exercises, cautions: Array.isArray(result.cautions) ? result.cautions.slice(0, 4).map((text) => String(text).slice(0, 200)) : [] });
+    const seen = new Set();
+    const exercises = Array.isArray(result.exercises)
+      ? result.exercises.flatMap((exercise) => {
+        if (!exercise?.id || seen.has(exercise.id)) return [];
+        const source = allowed.get(exercise.id);
+        if (!source) return [];
+        seen.add(exercise.id);
+        return [{
+          ...source,
+          reason: String(exercise.reason || source.description).slice(0, 240),
+          durationMinutes: Math.max(1, Math.min(5, Number(exercise.durationMinutes) || 2)),
+          suggestedReps: String(exercise.suggestedReps || '6–8 slow reps').slice(0, 60),
+          cue: String(exercise.cue || source.description).slice(0, 220),
+          stopIf: String(exercise.stopIf || 'Stop immediately if you feel sharp pain, numbness, or dizziness.').slice(0, 160),
+        }];
+      }).slice(0, 3)
+      : [];
+
+    res.json({
+      modelUsed: model,
+      needsClinicianReview: Boolean(result.needsClinicianReview),
+      summary: String(result.summary || '').slice(0, 500),
+      exercises: result.needsClinicianReview ? [] : exercises,
+      cautions: Array.isArray(result.cautions) ? result.cautions.slice(0, 4).map((text) => String(text).slice(0, 200)) : [],
+    });
   } catch (error) {
     console.error('Recommendation request failed:', error.message);
+    if (error.isInvalidKey) {
+      return res.status(502).json({
+        error: 'Your GEMINI_API_KEY in .env is invalid or expired. Generate an AI Studio key at aistudio.google.com/apikey, paste it in .env, and restart the server.',
+      });
+    }
+    if (/429|RESOURCE_EXHAUSTED/i.test(error.message)) {
+      return res.status(429).json({ error: 'Gemini rate limit reached. Wait a moment and try again.' });
+    }
     res.status(502).json({ error: 'Gemini could not prepare suggestions right now. Please try again later.' });
   }
 });
 
-export default app;
-if (!process.env.VERCEL) app.listen(port, () => console.log(`RehabRise running at http://localhost:${port}`));
+if (!process.env.VERCEL && process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  app.listen(port, () => console.log(`RehabRise running at http://localhost:${port}`));
+}
 
+export { app };
+export default app;

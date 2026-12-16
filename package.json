@@ -4,10 +4,12 @@
   "private": true,
   "type": "module",
   "scripts": {
+    "predev": "node scripts/copy-ort-wasm.mjs",
     "dev": "concurrently -k \"npm:dev:web\" \"npm:dev:api\"",
     "dev:web": "vite --host 0.0.0.0",
     "dev:api": "node --watch server.js",
     "start": "node server.js",
+    "prebuild": "node scripts/copy-ort-wasm.mjs",
     "build": "vite build"
   },
   "dependencies": {
@@ -18,8 +20,7 @@
     "concurrently": "^9.2.1",
     "dotenv": "^17.2.3",
     "express": "^5.1.0",
+    "onnxruntime-web": "^1.31.1",
     "vite": "^7.1.12"
-  },
-  "devDependencies": {}
+  }
 }
-
