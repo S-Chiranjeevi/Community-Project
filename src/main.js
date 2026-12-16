@@ -151,8 +151,8 @@ function openAuthModal(mode = 'sign-in') {
     return;
   }
   $('#closeAuth').hidden = false;
-  mountAuthScreen(mode);
   if (!$('#authDialog').open) $('#authDialog').showModal();
+  mountAuthScreen(mode);
 }
 
 async function initializeClerk() {
@@ -179,7 +179,7 @@ async function initializeClerk() {
   await loadScript(`https://${frontendApi}/npm/@clerk/ui@1/dist/ui.browser.js`);
   await loadClerkScript(`https://${frontendApi}/npm/@clerk/clerk-js@6/dist/clerk.browser.js`, clerkPublishableKey);
   clerk = window.Clerk;
-  await clerk.load({ ui: { ClerkUI: window.__internal_ClerkUICtor } });
+  await clerk.load(window.__internal_ClerkUICtor ? { ui: { ClerkUI: window.__internal_ClerkUICtor } } : {});
   clerk.addListener(() => updateAuthUI(clerk));
   updateAuthUI(clerk);
 }
@@ -234,17 +234,17 @@ function updateAuthUI(state) {
     $('#closeAuth').hidden = false;
     $('#userButton').innerHTML = '<span class="avatar">?</span><span><strong>Guest</strong><small>Sign in to save your profile</small></span>';
     $('#recommendationResult').innerHTML = '<div class="empty-recommendation">Sign in and save your profile to get started.</div>';
-    mountAuthScreen('sign-in');
+    if ($('#authDialog').open) mountAuthScreen('sign-in');
   }
 }
 $('#authButton').addEventListener('click', () => {
   if (!clerk) { openAuthModal('sign-in'); return; }
+  if (!$('#authDialog').open) $('#authDialog').showModal();
   if (clerk.isSignedIn) {
     mountAuthScreen('profile');
   } else {
     mountAuthScreen('sign-in');
   }
-  if (!$('#authDialog').open) $('#authDialog').showModal();
 });
 function mountAuthScreen(mode) {
   if (!clerk) return;
@@ -257,14 +257,24 @@ function mountAuthScreen(mode) {
     button.classList.toggle('active', selected);
     button.setAttribute('aria-pressed', String(selected));
   }
-  if (mountedAuthMode === 'sign-in') clerk.unmountSignIn(mount);
-  if (mountedAuthMode === 'sign-up') clerk.unmountSignUp(mount);
-  if (mountedAuthMode === 'profile') clerk.unmountUserProfile(mount);
+  try {
+    if (mountedAuthMode === 'sign-in') clerk.unmountSignIn(mount);
+    if (mountedAuthMode === 'sign-up') clerk.unmountSignUp(mount);
+    if (mountedAuthMode === 'profile') clerk.unmountUserProfile(mount);
+  } catch { /* Ignore unmount mismatch */ }
   mount.replaceChildren();
-  if (mode === 'profile') clerk.mountUserProfile(mount);
-  else if (mode === 'sign-up') clerk.mountSignUp(mount);
-  else clerk.mountSignIn(mount);
-  mountedAuthMode = mode;
+  try {
+    if (mode === 'profile') clerk.mountUserProfile(mount);
+    else if (mode === 'sign-up') clerk.mountSignUp(mount);
+    else clerk.mountSignIn(mount);
+    mountedAuthMode = mode;
+  } catch (err) {
+    mountedAuthMode = null;
+    const msg = document.createElement('p');
+    msg.className = 'auth-error';
+    msg.textContent = `Sign-in form could not render (${err?.message || 'Clerk UI error'}). Check that VITE_CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY in Vercel match the same Clerk instance.`;
+    mount.append(msg);
+  }
 }
 $('#authModes').addEventListener('click', (event) => {
   const button = event.target.closest('[data-auth-mode]');
