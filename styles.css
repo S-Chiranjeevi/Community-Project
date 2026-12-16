@@ -218,6 +218,11 @@ body{font-size:16px}
 .sarvam-reply-text{margin:0;font-size:14px;line-height:1.55;color:#14332d;flex:1;min-width:200px}
 .report-subhead{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .sarvam-report-note{margin:8px 0 4px;padding:12px 14px;border-radius:12px;background:#f3faf5;border:1px solid #cfe2d5;color:#14332d;font-size:14px;line-height:1.55}
+.session-heading{padding-right:126px}
+@media(max-width:1080px){
+  .sarvam-input-row{grid-template-columns:1fr auto}
+  .sarvam-input-row .mic-button{grid-column:1 / -1;justify-content:center}
+}
 @media(max-width:600px){
   .sarvam-input-row{grid-template-columns:1fr auto}
   .sarvam-input-row .mic-button{grid-column:1 / -1;justify-content:center;min-height:46px}
@@ -298,6 +303,11 @@ body{font-size:17px}
 .sarvam-reply-text{margin:0;font-size:14px;line-height:1.55;color:#14332d;flex:1;min-width:200px}
 .report-subhead{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
 .sarvam-report-note{margin:8px 0 4px;padding:12px 14px;border-radius:12px;background:#f3faf5;border:1px solid #cfe2d5;color:#14332d;font-size:14px;line-height:1.55}
+.session-heading{padding-right:126px}
+@media(max-width:1080px){
+  .sarvam-input-row{grid-template-columns:1fr auto}
+  .sarvam-input-row .mic-button{grid-column:1 / -1;justify-content:center}
+}
 @media(max-width:600px){
   .sarvam-input-row{grid-template-columns:1fr auto}
   .sarvam-input-row .mic-button{grid-column:1 / -1;justify-content:center;min-height:46px}

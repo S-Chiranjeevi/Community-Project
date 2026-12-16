@@ -35,10 +35,14 @@ function getSarvamApiKey() {
   return isPlaceholderValue(key) ? '' : key.trim();
 }
 
+export const SARVAM_TTS_CODES = new Set([
+  'en-IN', 'kn-IN', 'hi-IN', 'ta-IN', 'te-IN', 'ml-IN', 'mr-IN', 'bn-IN', 'gu-IN', 'pa-IN', 'od-IN',
+]);
+
 export const SUPPORTED_LANGUAGES = {
   'en-IN': 'English',
-  'hi-IN': 'Hindi',
   'kn-IN': 'Kannada',
+  'hi-IN': 'Hindi',
   'ta-IN': 'Tamil',
   'te-IN': 'Telugu',
   'ml-IN': 'Malayalam',
@@ -47,6 +51,11 @@ export const SUPPORTED_LANGUAGES = {
   'gu-IN': 'Gujarati',
   'pa-IN': 'Punjabi',
   'od-IN': 'Odia',
+  'es-ES': 'Spanish',
+  'fr-FR': 'French',
+  'de-DE': 'German',
+  'ar-SA': 'Arabic',
+  'ja-JP': 'Japanese',
 };
 
 export function normalizeLanguageCode(code) {
@@ -483,6 +492,7 @@ async function callSarvamChat({ apiKey, messages, temperature = 0.25, maxTokens 
 }
 
 async function callSarvamTts({ apiKey, text, languageCode }) {
+  if (!SARVAM_TTS_CODES.has(languageCode)) return null;
   const cleaned = String(text || '').replace(/[*_`#]/g, '').trim().slice(0, 650);
   if (!cleaned) return null;
   const response = await fetch('https://api.sarvam.ai/text-to-speech', {
@@ -505,15 +515,11 @@ async function callSarvamTts({ apiKey, text, languageCode }) {
 
 async function callSarvamStt({ apiKey, audioBuffer, mimeType, languageCode }) {
   const form = new FormData();
-  const safeMime = typeof mimeType === 'string' && mimeType.startsWith('audio/') ? mimeType : 'audio/wav';
+  const safeMime = typeof mimeType === 'string' && audioBuffer && mimeType.startsWith('audio/') ? mimeType : 'audio/wav';
   const ext = safeMime.includes('webm') ? 'webm' : safeMime.includes('ogg') ? 'ogg' : safeMime.includes('mp4') ? 'm4a' : 'wav';
   form.append('file', new Blob([audioBuffer], { type: safeMime }), `speech.${ext}`);
   form.append('model', 'saaras:v4');
-  if (languageCode && Object.hasOwn(SUPPORTED_LANGUAGES, languageCode)) {
-    form.append('language_code', languageCode);
-  } else {
-    form.append('language_code', 'unknown');
-  }
+  form.append('language_code', SARVAM_TTS_CODES.has(languageCode) ? languageCode : 'unknown');
   const response = await fetch('https://api.sarvam.ai/speech-to-text', {
     method: 'POST',
     headers: { 'api-subscription-key': apiKey },

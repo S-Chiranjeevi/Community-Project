@@ -1,18 +1,5 @@
 // Browser helpers for microphone capture -> 16 kHz mono WAV -> Sarvam STT / TTS playback
-
-export const COACH_LANGUAGES = [
-  { code: 'en-IN', label: 'English' },
-  { code: 'hi-IN', label: 'हिन्दी (Hindi)' },
-  { code: 'kn-IN', label: 'ಕನ್ನಡ (Kannada)' },
-  { code: 'ta-IN', label: 'தமிழ் (Tamil)' },
-  { code: 'te-IN', label: 'తెలుగు (Telugu)' },
-  { code: 'ml-IN', label: 'മലയാളം (Malayalam)' },
-  { code: 'mr-IN', label: 'मराठी (Marathi)' },
-  { code: 'bn-IN', label: 'বাংলা (Bengali)' },
-  { code: 'gu-IN', label: 'ગુજરાતી (Gujarati)' },
-  { code: 'pa-IN', label: 'ਪੰਜਾਬੀ (Punjabi)' },
-  { code: 'od-IN', label: 'ଓଡ଼ିଆ (Odia)' },
-];
+export { COACH_LANGUAGES } from './i18n.js';
 
 let activeAudioElement = null;
 

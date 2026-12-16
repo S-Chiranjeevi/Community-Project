@@ -3,7 +3,7 @@ import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
 import { OnnxFormCoach } from './onnxCoach.js';
 import { EXERCISE_CATALOG } from './formCoach.js';
 import { mediapipeToCanon16 } from './poseFeatures.js';
-import { extractKinematicFeatures, classifyExercise } from './kinematics/classifier.js';
+import { extractKinematicFeatures, classifyExercise, scoreForExercise } from './kinematics/classifier.js';
 import { computeClinicalMetrics } from './kinematics/metrics.js';
 import {
   extractFrameAngles,
@@ -27,9 +27,17 @@ import {
   playBase64Audio,
   stopSpeaking
 } from './sarvamVoice.js';
+import {
+  populateLanguageSelects,
+  applyUiTranslations,
+  t
+} from './i18n.js';
 
 const $ = (selector) => document.querySelector(selector);
 const percentLabel = (value) => Number.isFinite(value) ? `${Math.round(value)}%` : '—';
+const countLabel = (value) => Number.isFinite(value) ? String(value) : '—';
+const angleLabel = (value) => Number.isFinite(value) ? `${Math.round(value)}°` : '—';
+const scoreLabel = (value) => Number.isFinite(value) ? `${Math.round(value)} / 100` : '—';
 const poseAspectRatio = () => {
   const video = $('#cameraVideo');
   return video?.videoWidth > 0 && video?.videoHeight > 0 ? video.videoWidth / video.videoHeight : 1;
@@ -819,6 +827,7 @@ async function stopAndAnalyzeRecording() {
 
   const durationSec = Math.max(0.5, (performance.now() - recordStartMs) / 1000);
   const video = $('#cameraVideo');
+  const aspectRatio = video?.videoWidth > 0 && video?.videoHeight > 0 ? video.videoWidth / video.videoHeight : 1;
   if (video && video.videoWidth && recordedSnapshots.length < 2) {
     const endSnap = capturePoseSnapshot(video, [], { mirror: true, badgeText: `${durationSec.toFixed(1)}s · End` });
     if (endSnap) {
@@ -873,7 +882,7 @@ async function stopAndAnalyzeRecording() {
     sourceType: 'camera',
     liveAssessment,
     liveReps,
-    aspectRatio: video?.videoWidth > 0 && video?.videoHeight > 0 ? video.videoWidth / video.videoHeight : 1
+    aspectRatio
   });
 }
 
@@ -1037,8 +1046,8 @@ function processPose(points, worldPoints) {
       const features = extractKinematicFeatures(kinematicFrames, 30);
       const pred = classifyExercise(features);
       const metrics = computeClinicalMetrics(kinematicFrames, pred.label, 30, poseAspectRatio());
-      renderKinematicReport(pred, metrics, 'Live webcam session');
-      setStatus(`Detected ${pred.displayName} (model score ${percentLabel(pred.confidence)}) · ROM ${metrics.primaryRom}° · left-right range ${percentLabel(metrics.symmetry)}`, 'success');
+      renderLiveKinematicMetrics(pred, metrics);
+      setStatus(`Detected ${pred.displayName} (model score ${percentLabel(pred.confidence)}) · ROM ${angleLabel(metrics.primaryRom)} · left-right range ${percentLabel(metrics.symmetry)}`, 'success');
     } else if (kinematicFrames.length < 30) {
       setStatus('Collecting movement frames for exercise classification…');
     }
@@ -1132,6 +1141,15 @@ function processPose(points, worldPoints) {
       maybeRequestLiveSarvamFeedback(latestLiveExerciseSnapshot);
     }
   }).catch(() => {});
+}
+
+function renderLiveKinematicMetrics(pred, metrics) {
+  $('#detectedMetric').textContent = `${pred.displayName} (score ${percentLabel(pred.confidence)})`;
+  $('#formMetric').textContent = scoreLabel(metrics.smoothness);
+  $('#angleMetric').textContent = Number.isFinite(metrics.primaryRom) ? `${angleLabel(metrics.primaryRom)} ROM` : '—';
+  $('#repMetric').textContent = countLabel(metrics.reps);
+  const formCell = $('#formMetricCell');
+  if (formCell?.firstChild?.nodeType === Node.TEXT_NODE) formCell.firstChild.textContent = 'Movement control ';
 }
 function estimateHeadTurn(points) {
   if (![0, 7, 8, 11, 12].every((i) => (points[i]?.visibility ?? 0) > 0.45)) return null;
@@ -1380,10 +1398,10 @@ function renderKinematicReport(reportData) {
   if ($('#formMetric')) {
     $('#formMetric').textContent = onnxAssessment && !onnxAssessment.isRest
       ? `${onnxAssessment.formScore}%`
-      : `${metrics.smoothness} / 100`;
+      : scoreLabel(metrics.smoothness);
   }
-  if ($('#angleMetric')) $('#angleMetric').textContent = `${metrics.primaryRom}° ROM`;
-  $('#repMetric').textContent = String(metrics.reps);
+  if ($('#angleMetric')) $('#angleMetric').textContent = Number.isFinite(metrics.primaryRom) ? `${angleLabel(metrics.primaryRom)} ROM` : '—';
+  $('#repMetric').textContent = countLabel(metrics.reps);
 
   $('#kinematicReportPanel').hidden = false;
   $('#downloadReportBtn').hidden = false;
@@ -1398,7 +1416,7 @@ function renderKinematicReport(reportData) {
   if ($('#cameraSavedBar')) {
     $('#cameraSavedBar').hidden = false;
     if ($('#cameraSavedLabel')) {
-      $('#cameraSavedLabel').textContent = `${pred.displayName} · ${metrics.reps} reps · ${keyframes.length} snapshots ready`;
+      $('#cameraSavedLabel').textContent = `${pred.displayName} · ${countLabel(metrics.reps)} reps · ${keyframes.length} snapshots ready`;
     }
     if ($('#quickSaveSessionBtn')) {
       $('#quickSaveSessionBtn').disabled = Boolean(savedToVault);
@@ -1414,19 +1432,37 @@ function renderKinematicReport(reportData) {
   if ($('#reportFormScore')) {
     $('#reportFormScore').textContent = onnxAssessment && !onnxAssessment.isRest
       ? `${onnxAssessment.formScore}% (${onnxAssessment.label})`
-      : `${metrics.smoothness} / 100`;
+      : scoreLabel(metrics.smoothness);
+    const formMetricLabel = $('#reportFormScore').previousElementSibling;
+    if (formMetricLabel) formMetricLabel.textContent = onnxAssessment && !onnxAssessment.isRest ? 'AI form score' : 'Movement control estimate';
   }
-  $('#reportReps').textContent = String(metrics.reps);
-  $('#reportRom').textContent = `${metrics.primaryRom}°`;
+  $('#reportReps').textContent = countLabel(metrics.reps);
+  $('#reportRom').textContent = angleLabel(metrics.primaryRom);
   $('#reportSymmetry').textContent = percentLabel(metrics.symmetry);
-  $('#reportSmoothness').textContent = `${metrics.smoothness} / 100`;
-  $('#reportKneeHip').textContent = `${metrics.kneeRom}° / ${metrics.hipRom}°`;
-  $('#reportShoulder').textContent = `${metrics.shoulderRom}°`;
+  let coverageValue = $('#reportCoverage');
+  if (!coverageValue) {
+    const stat = document.createElement('div');
+    stat.className = 'kinematic-stat';
+    stat.innerHTML = '<span>Reliable pose frames</span><strong id="reportCoverage">—</strong>';
+    $('#kinematicReportPanel .kinematic-grid')?.append(stat);
+    coverageValue = $('#reportCoverage');
+  }
+  if (coverageValue) coverageValue.textContent = percentLabel(metrics.measurementCoverage);
+  if (!$('#movementEstimateNote')) {
+    const note = document.createElement('p');
+    note.id = 'movementEstimateNote';
+    note.className = 'history-note';
+    note.textContent = 'Angles and ranges are 2D camera estimates affected by pose visibility and camera view. Model scores are not calibrated probabilities.';
+    $('#kinematicReportPanel .kinematic-grid')?.after(note);
+  }
+  $('#reportSmoothness').textContent = scoreLabel(metrics.smoothness);
+  $('#reportKneeHip').textContent = `${angleLabel(metrics.kneeRom)} / ${angleLabel(metrics.hipRom)}`;
+  $('#reportShoulder').textContent = angleLabel(metrics.shoulderRom);
   $('#reportDuration').textContent = `${metrics.durationSec}s`;
 
   const probList = $('#reportProbList');
   probList.replaceChildren();
-  const entries = Object.entries(pred.probabilities).sort((a, b) => b[1] - a[1]);
+  const entries = Object.entries(pred.probabilities || {}).sort((a, b) => b[1] - a[1]);
   for (const [cls, prob] of entries) {
     const pct = Math.round(prob * 100);
     const row = document.createElement('div');
@@ -1558,7 +1594,9 @@ async function finalizeClipAnalysis({
   const effectiveDisplayName = hasOnnxExercise
     ? onnxAssessment.label
     : (EXERCISE_CATALOG[effectiveLabel]?.label || rfPred.displayName);
-  const effectiveConfidence = hasOnnxExercise ? onnxAssessment.confidence : rfPred.confidence;
+  const effectiveConfidence = hasOnnxExercise
+    ? onnxAssessment.confidence
+    : scoreForExercise(rfPred.probabilities, effectiveLabel);
 
   const pred = {
     ...rfPred,
@@ -1574,7 +1612,7 @@ async function finalizeClipAnalysis({
   if (Number.isFinite(durationSec) && durationSec > 0) {
     metrics.durationSec = Number(durationSec.toFixed(1));
   }
-  if (liveReps > metrics.reps) {
+  if (Number.isFinite(liveReps) && liveReps > (metrics.reps ?? 0)) {
     metrics.reps = liveReps;
   }
 
@@ -1609,9 +1647,9 @@ async function finalizeClipAnalysis({
   $('#visibilityMetric').textContent = `${frames.length} frames`;
   $('#cameraStatus').textContent = `Analyzed "${fileName}" (${keyframes.length} snapshots)`;
   $('#poseBadge').classList.remove('live');
-  $('#poseBadge').querySelector('span:last-child').textContent = `${pred.displayName} · ${Math.round(pred.confidence * 100)}%`;
+  $('#poseBadge').querySelector('span:last-child').textContent = `${pred.displayName} · score ${percentLabel(pred.confidence)}`;
   setStatus(
-    `Analysis ready: ${pred.displayName} · ${metrics.reps} reps · ${keyframes.length} motion snapshots captured. Click "Save video & report" to store it.`,
+    `Analysis ready: ${pred.displayName} · ${countLabel(metrics.reps)} reps · ${keyframes.length} motion snapshots captured. Click "Save video & report" to store it.`,
     'success'
   );
   $('#video-analysis')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1746,7 +1784,7 @@ async function renderAnalysisHistory() {
     htmlBtn.addEventListener('click', () => {
       const slug = String(item.exercise || 'exercise').toLowerCase().replace(/[^a-z0-9]+/g, '_');
       triggerHtmlReportDownload({
-        pred: { label: slug, displayName: item.exercise, confidence: 1, probabilities: { [slug]: 1 } },
+        pred: { label: slug, displayName: item.exercise, confidence: null, probabilities: {} },
         metrics: { reps: item.reps ?? 0, primaryRom: item.rom ?? 0, symmetry: '—', smoothness: '—', kneeRom: item.rom ?? 0, hipRom: '—', shoulderRom: '—', durationSec: '—' },
         keyframes: [],
         improvementPlan: [{ area: 'Saved Summary', priority: 'Tip', finding: `Recorded on ${new Date(item.createdAt).toLocaleString()}.`, guidance: 'Re-upload or record a new video to capture multi-frame motion snapshots and playable video.' }],
@@ -1929,7 +1967,7 @@ $('#videoUpload')?.addEventListener('change', async (event) => {
             badgeText: `${t.toFixed(1)}s`
           });
           if (imageDataUrl) {
-            snapshots.push({ timeSec: t, angles: extractFrameAngles(pts), imageDataUrl });
+            snapshots.push({ timeSec: t, angles: extractFrameAngles(pts, video.videoWidth / Math.max(video.videoHeight, 1)), imageDataUrl });
           }
         }
       }
@@ -1955,7 +1993,8 @@ $('#videoUpload')?.addEventListener('change', async (event) => {
       durationSec: duration,
       videoBlob: file,
       fileName: file.name,
-      sourceType: 'upload'
+      sourceType: 'upload',
+      aspectRatio: video.videoWidth > 0 && video.videoHeight > 0 ? video.videoWidth / video.videoHeight : 1
     });
   } catch (err) {
     console.error('Video analysis failed:', err);
@@ -1984,24 +2023,31 @@ let activeMicRecorder = null;
 let latestCoachAudioBase64 = null;
 let latestLiveExerciseSnapshot = null;
 
-function syncLanguageSelects(code) {
+function syncLanguageSelects(code, showNotice = true) {
   selectedLanguageCode = isValidLanguage(code) ? code : 'en-IN';
   try { localStorage.setItem(COACH_LANG_STORAGE_KEY, selectedLanguageCode); } catch { /* Ignore storage errors */ }
-  const topSelect = $('#languageSelect');
-  const coachSelect = $('#coachLanguageSelect');
-  if (topSelect && topSelect.value !== selectedLanguageCode) topSelect.value = selectedLanguageCode;
-  if (coachSelect && coachSelect.value !== selectedLanguageCode) coachSelect.value = selectedLanguageCode;
+  [$('#lpLangSelect'), $('#languageSelect'), $('#coachLanguageSelect')].forEach((select) => {
+    if (select && select.value !== selectedLanguageCode) select.value = selectedLanguageCode;
+  });
+  applyUiTranslations(selectedLanguageCode);
+  const toggleBtn = $('#voiceCoachToggle');
+  if (toggleBtn) toggleBtn.textContent = voiceAutoPlay ? t('voice_on', selectedLanguageCode) : t('voice_muted', selectedLanguageCode);
   lastSarvamLiveAt = 0;
   lastSarvamLiveSignature = '';
-  const langLabel = COACH_LANGUAGES.find((item) => item.code === selectedLanguageCode)?.label || selectedLanguageCode;
-  showToast(`Coach language set to ${langLabel}`);
+  if (showNotice) {
+    const langLabel = COACH_LANGUAGES.find((item) => item.code === selectedLanguageCode)?.label || selectedLanguageCode;
+    showToast(`Language: ${langLabel}`);
+  }
 }
 
-[$('#languageSelect'), $('#coachLanguageSelect')].forEach((select) => {
+const langSelectEls = [$('#lpLangSelect'), $('#languageSelect'), $('#coachLanguageSelect')];
+populateLanguageSelects(langSelectEls, selectedLanguageCode);
+syncLanguageSelects(selectedLanguageCode, false);
+
+langSelectEls.forEach((select) => {
   if (!select) return;
-  select.value = selectedLanguageCode;
   select.addEventListener('change', (event) => {
-    syncLanguageSelects(event.target.value);
+    syncLanguageSelects(event.target.value, true);
     if (latestLiveExerciseSnapshot && !latestLiveExerciseSnapshot.isRest) {
       maybeRequestLiveSarvamFeedback(latestLiveExerciseSnapshot, true);
     } else if (latestReportData) {
@@ -2014,7 +2060,7 @@ $('#voiceCoachToggle')?.addEventListener('click', (event) => {
   voiceAutoPlay = !voiceAutoPlay;
   const btn = event.currentTarget;
   btn.setAttribute('aria-pressed', String(voiceAutoPlay));
-  btn.textContent = voiceAutoPlay ? '🔊 Voice on' : '🔇 Voice muted';
+  btn.textContent = voiceAutoPlay ? t('voice_on', selectedLanguageCode) : t('voice_muted', selectedLanguageCode);
   if (!voiceAutoPlay) stopSpeaking();
 });
 
@@ -2125,7 +2171,7 @@ async function askCoachQuestion(questionText) {
   } finally {
     if (askBtn) {
       askBtn.disabled = false;
-      askBtn.textContent = 'Ask AI';
+      askBtn.textContent = t('btn_ask_ai', selectedLanguageCode);
     }
   }
 }
@@ -2184,7 +2230,7 @@ $('#micCoachBtn')?.addEventListener('click', async () => {
       showToast(error.message || 'Voice transcription failed.');
     } finally {
       micBtn.disabled = false;
-      micBtn.textContent = '🎤 Speak';
+      micBtn.textContent = t('mic_speak', selectedLanguageCode);
     }
     return;
   }
@@ -2193,7 +2239,7 @@ $('#micCoachBtn')?.addEventListener('click', async () => {
     stopSpeaking();
     activeMicRecorder = await startMicCapture();
     micBtn.classList.add('is-listening');
-    micBtn.textContent = '⏹ Stop & ask';
+    micBtn.textContent = t('mic_stop', selectedLanguageCode);
     if (heardLine) {
       heardLine.hidden = false;
       heardLine.textContent = 'Listening… tap "Stop & ask" when done speaking.';
@@ -2233,7 +2279,7 @@ async function explainReportInSelectedLanguage() {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = '🌐 Explain in selected language';
+      btn.textContent = t('btn_explain_lang', selectedLanguageCode);
     }
   }
 }
