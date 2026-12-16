@@ -245,7 +245,7 @@ async function initializeClerk() {
   await loadScript(`https://${frontendApi}/npm/@clerk/ui@1/dist/ui.browser.js`);
   await loadClerkScript(`https://${frontendApi}/npm/@clerk/clerk-js@6/dist/clerk.browser.js`, clerkPublishableKey);
   clerk = window.Clerk;
-  await clerk.load({ ui: { ClerkUI: window.__internal_ClerkUICtor } });
+  await clerk.load(window.__internal_ClerkUICtor ? { ui: { ClerkUI: window.__internal_ClerkUICtor } } : {});
   clerk.addListener(() => updateAuthUI(clerk));
   updateAuthUI(clerk);
 }
@@ -343,15 +343,16 @@ function mountAuthScreen(mode) {
     else if (mode === 'sign-up') clerk.mountSignUp(slot);
     else clerk.mountSignIn(slot);
   } catch (err) {
+    mountedAuthMode = null;
     console.error('Clerk mount failed:', err);
-    showAuthFallback(`Could not render Clerk ${mode} form (${err.message}).`, { showClerkHosted: true });
+    showAuthFallback(`Could not render Clerk ${mode} form (${err.message}). Check that VITE_CLERK_PUBLISHABLE_KEY and CLERK_SECRET_KEY in Vercel match the same Clerk instance.`, { showClerkHosted: true });
     return;
   }
 
   authFallbackTimer = setTimeout(() => {
     if ($('#authDialog').open && slot.isConnected && slot.offsetHeight < 40 && !mount.querySelector('.auth-error')) {
       showAuthFallback(
-        'The embedded Clerk form did not render (this usually happens if the deployed URL is not added to your Clerk instance allowed origins).',
+        'The embedded Clerk form did not render (check that https://joints-and-giggles.vercel.app is added to your Clerk allowed origins and that Vercel keys match).',
         { showClerkHosted: true }
       );
     }

@@ -32,7 +32,7 @@ function getGeminiClient() {
 
 app.use(express.json({ limit: '32kb' }));
 if (clerkEnabled) {
-  app.use(clerkMiddleware({ publishableKey: clerkPublishableKey }));
+  app.use(clerkMiddleware({ publishableKey: clerkPublishableKey, secretKey: clerkSecretKey }));
 }
 app.use(express.static('dist'));
 
