@@ -182,9 +182,11 @@ export function usableExercises(profile, requirements = '', dailyCheckin = '') {
 async function callGeminiWithFallback(client, prompt) {
   const candidates = [...new Set([
     process.env.GEMINI_MODEL?.trim(),
+    'gemini-2.5-flash',
+    'gemini-flash-latest',
+    'gemini-3-flash-preview',
+    'gemini-2.5-flash-lite',
     'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-3.5-flash',
   ].filter(Boolean))];
 
   let lastError;
@@ -204,7 +206,10 @@ async function callGeminiWithFallback(client, prompt) {
         err.isInvalidKey = true;
         throw err;
       }
-      if (!/404|NOT_FOUND|deprecated|no longer supported|not found for API version/i.test(msg)) {
+      const status = Number(err?.status || err?.code || 0);
+      const retryable = [404, 429, 500, 503, 504].includes(status)
+        || /404|NOT_FOUND|deprecated|no longer supported|not found for API version|503|500|UNAVAILABLE|high demand|overloaded|429|RESOURCE_EXHAUSTED/i.test(msg);
+      if (!retryable) {
         throw err;
       }
     }
