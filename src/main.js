@@ -20,8 +20,20 @@ import {
   deleteVaultSession,
   clearVaultSessions
 } from './sessionVault.js';
+import {
+  COACH_LANGUAGES,
+  blobToWavBase64,
+  startMicCapture,
+  playBase64Audio,
+  stopSpeaking
+} from './sarvamVoice.js';
 
 const $ = (selector) => document.querySelector(selector);
+const percentLabel = (value) => Number.isFinite(value) ? `${Math.round(value)}%` : '—';
+const poseAspectRatio = () => {
+  const video = $('#cameraVideo');
+  return video?.videoWidth > 0 && video?.videoHeight > 0 ? video.videoWidth / video.videoHeight : 1;
+};
 const toast = $('#toast');
 let toastTimeout;
 let clerk;
@@ -183,6 +195,19 @@ async function api(path, options = {}) {
     const token = await authToken();
     if (!token) throw new Error('Please sign in first.');
     headers.Authorization = `Bearer ${token}`;
+  }
+  const response = await fetch(path, { ...options, headers });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
+  return data;
+}
+async function optionalApi(path, options = {}) {
+  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+  if (clerkConfigured && clerk?.session) {
+    try {
+      const token = await authToken();
+      if (token) headers.Authorization = `Bearer ${token}`;
+    } catch { /* Continue without auth token for guest coaching */ }
   }
   const response = await fetch(path, { ...options, headers });
   const data = await response.json().catch(() => ({}));
@@ -522,6 +547,7 @@ $('#recommendForm').addEventListener('submit', async (event) => {
       body: JSON.stringify({
         requirements: form.elements.requirements.value.trim(),
         consentToGemini: true,
+        languageCode: selectedLanguageCode,
       }),
     });
     renderRecommendations(data);
@@ -846,7 +872,8 @@ async function stopAndAnalyzeRecording() {
     fileName,
     sourceType: 'camera',
     liveAssessment,
-    liveReps
+    liveReps,
+    aspectRatio: video?.videoWidth > 0 && video?.videoHeight > 0 ? video.videoWidth / video.videoHeight : 1
   });
 }
 
@@ -939,7 +966,7 @@ function predictFrame() {
           if (imageDataUrl) {
             recordedSnapshots.push({
               timeSec: Number(elapsedSec),
-              angles: extractFrameAngles(points),
+              angles: extractFrameAngles(points, poseAspectRatio()),
               imageDataUrl
             });
             if (recordedSnapshots.length > 24) {
@@ -1009,9 +1036,9 @@ function processPose(points, worldPoints) {
     if (kinematicFrames.length >= 30 && kinematicFrames.length % 15 === 0) {
       const features = extractKinematicFeatures(kinematicFrames, 30);
       const pred = classifyExercise(features);
-      const metrics = computeClinicalMetrics(kinematicFrames, pred.label, 30);
+      const metrics = computeClinicalMetrics(kinematicFrames, pred.label, 30, poseAspectRatio());
       renderKinematicReport(pred, metrics, 'Live webcam session');
-      setStatus(`Detected ${pred.displayName} (${Math.round(pred.confidence * 100)}% confidence) · ROM ${metrics.primaryRom}° · Symmetry ${metrics.symmetry}%`, 'success');
+      setStatus(`Detected ${pred.displayName} (model score ${percentLabel(pred.confidence)}) · ROM ${metrics.primaryRom}° · left-right range ${percentLabel(metrics.symmetry)}`, 'success');
     } else if (kinematicFrames.length < 30) {
       setStatus('Collecting movement frames for exercise classification…');
     }
@@ -1081,10 +1108,9 @@ function processPose(points, worldPoints) {
         recordedExerciseVotes[assessment.exercise] = vote;
         recordedLiveReps = Math.max(recordedLiveReps, repCount);
       }
-      const confPct = Math.round(assessment.confidence * 100);
       $('#detectedMetric').textContent = assessment.isRest
         ? 'At rest'
-        : (mode === 'auto' ? `${assessment.label} (${confPct}%)` : assessment.label);
+        : (mode === 'auto' ? `${assessment.label} (score ${percentLabel(assessment.confidence)})` : assessment.label);
       $('#formMetric').textContent = assessment.isRest
         ? 'Ready'
         : `${assessment.formScore}% · ${assessment.needsCorrection ? 'Fix' : 'Good'}`;
@@ -1094,6 +1120,16 @@ function processPose(points, worldPoints) {
         setStatus(assessment.summary, assessment.kind);
         renderFormCues(assessment.cues);
       }
+      latestLiveExerciseSnapshot = {
+        name: assessment.label,
+        formScore: assessment.formScore,
+        reps: repCount,
+        cues: assessment.cues || [],
+        jointAngles: $('#angleMetric')?.textContent || '',
+        needsCorrection: Boolean(assessment.needsCorrection),
+        isRest: Boolean(assessment.isRest),
+      };
+      maybeRequestLiveSarvamFeedback(latestLiveExerciseSnapshot);
     }
   }).catch(() => {});
 }
@@ -1340,7 +1376,7 @@ function renderKinematicReport(reportData) {
   latestReportData = reportData;
   const { pred, metrics, onnxAssessment, keyframes = [], improvementPlan = [], sourceLabel, videoBlob, savedToVault } = reportData;
 
-  if ($('#detectedMetric')) $('#detectedMetric').textContent = `${pred.displayName} (${Math.round(pred.confidence * 100)}%)`;
+  if ($('#detectedMetric')) $('#detectedMetric').textContent = `${pred.displayName} (score ${percentLabel(pred.confidence)})`;
   if ($('#formMetric')) {
     $('#formMetric').textContent = onnxAssessment && !onnxAssessment.isRest
       ? `${onnxAssessment.formScore}%`
@@ -1374,7 +1410,7 @@ function renderKinematicReport(reportData) {
   }
   if ($('#videoAnalysisHint')) $('#videoAnalysisHint').hidden = true;
   $('#reportTitle').textContent = sourceLabel;
-  $('#reportExercise').textContent = `${pred.displayName} (${Math.round(pred.confidence * 100)}%)`;
+  $('#reportExercise').textContent = `${pred.displayName} (score ${percentLabel(pred.confidence)})`;
   if ($('#reportFormScore')) {
     $('#reportFormScore').textContent = onnxAssessment && !onnxAssessment.isRest
       ? `${onnxAssessment.formScore}% (${onnxAssessment.label})`
@@ -1382,7 +1418,7 @@ function renderKinematicReport(reportData) {
   }
   $('#reportReps').textContent = String(metrics.reps);
   $('#reportRom').textContent = `${metrics.primaryRom}°`;
-  $('#reportSymmetry').textContent = `${metrics.symmetry}%`;
+  $('#reportSymmetry').textContent = percentLabel(metrics.symmetry);
   $('#reportSmoothness').textContent = `${metrics.smoothness} / 100`;
   $('#reportKneeHip').textContent = `${metrics.kneeRom}° / ${metrics.hipRom}°`;
   $('#reportShoulder').textContent = `${metrics.shoulderRom}°`;
@@ -1496,7 +1532,8 @@ async function finalizeClipAnalysis({
   fileName,
   sourceType = 'upload',
   liveAssessment = null,
-  liveReps = 0
+  liveReps = 0,
+  aspectRatio = 1
 }) {
   const safeFrames = frames.length ? frames : [Array.from({ length: 33 }, () => ({ x: NaN, y: NaN, visibility: 0 }))];
   const features = extractKinematicFeatures(safeFrames, sampleFps);
@@ -1528,12 +1565,12 @@ async function finalizeClipAnalysis({
     label: effectiveLabel,
     displayName: effectiveDisplayName,
     confidence: effectiveConfidence,
-    probabilities: hasOnnxExercise
-      ? { [effectiveLabel]: effectiveConfidence, ...rfPred.probabilities }
+    probabilities: hasOnnxExercise && onnxAssessment.probabilities
+      ? onnxAssessment.probabilities
       : rfPred.probabilities
   };
 
-  const metrics = computeClinicalMetrics(safeFrames, effectiveLabel, sampleFps);
+  const metrics = computeClinicalMetrics(safeFrames, effectiveLabel, sampleFps, aspectRatio);
   if (Number.isFinite(durationSec) && durationSec > 0) {
     metrics.durationSec = Number(durationSec.toFixed(1));
   }
@@ -1932,6 +1969,277 @@ $('#videoUpload')?.addEventListener('change', async (event) => {
     uploadLabel?.classList.remove('disabled');
     event.target.value = '';
   }
+});
+
+const COACH_LANG_STORAGE_KEY = 'jointsGigglesCoachLanguage';
+const isValidLanguage = (code) => COACH_LANGUAGES.some((item) => item.code === code);
+let selectedLanguageCode = isValidLanguage(localStorage.getItem(COACH_LANG_STORAGE_KEY))
+  ? localStorage.getItem(COACH_LANG_STORAGE_KEY)
+  : 'en-IN';
+let voiceAutoPlay = true;
+let lastSarvamLiveAt = 0;
+let sarvamLiveInFlight = false;
+let lastSarvamLiveSignature = '';
+let activeMicRecorder = null;
+let latestCoachAudioBase64 = null;
+let latestLiveExerciseSnapshot = null;
+
+function syncLanguageSelects(code) {
+  selectedLanguageCode = isValidLanguage(code) ? code : 'en-IN';
+  try { localStorage.setItem(COACH_LANG_STORAGE_KEY, selectedLanguageCode); } catch { /* Ignore storage errors */ }
+  const topSelect = $('#languageSelect');
+  const coachSelect = $('#coachLanguageSelect');
+  if (topSelect && topSelect.value !== selectedLanguageCode) topSelect.value = selectedLanguageCode;
+  if (coachSelect && coachSelect.value !== selectedLanguageCode) coachSelect.value = selectedLanguageCode;
+  lastSarvamLiveAt = 0;
+  lastSarvamLiveSignature = '';
+  const langLabel = COACH_LANGUAGES.find((item) => item.code === selectedLanguageCode)?.label || selectedLanguageCode;
+  showToast(`Coach language set to ${langLabel}`);
+}
+
+[$('#languageSelect'), $('#coachLanguageSelect')].forEach((select) => {
+  if (!select) return;
+  select.value = selectedLanguageCode;
+  select.addEventListener('change', (event) => {
+    syncLanguageSelects(event.target.value);
+    if (latestLiveExerciseSnapshot && !latestLiveExerciseSnapshot.isRest) {
+      maybeRequestLiveSarvamFeedback(latestLiveExerciseSnapshot, true);
+    } else if (latestReportData) {
+      explainReportInSelectedLanguage().catch(() => {});
+    }
+  });
+});
+
+$('#voiceCoachToggle')?.addEventListener('click', (event) => {
+  voiceAutoPlay = !voiceAutoPlay;
+  const btn = event.currentTarget;
+  btn.setAttribute('aria-pressed', String(voiceAutoPlay));
+  btn.textContent = voiceAutoPlay ? '🔊 Voice on' : '🔇 Voice muted';
+  if (!voiceAutoPlay) stopSpeaking();
+});
+
+function getProfileSnapshot() {
+  const form = $('#profileForm');
+  if (!form) return null;
+  const goals = form.elements.goals?.value?.trim() || '';
+  const affectedJoints = [...form.querySelectorAll('[name="affectedJoints"]:checked')].map((input) => input.value);
+  const injuries = form.elements.injuries?.value?.trim() || '';
+  const medicalHistory = form.elements.medicalHistory?.value?.trim() || '';
+  const surgeryStatus = form.elements.surgeryStatus?.value || 'none';
+  const painLevel = form.elements.painLevel?.value || 'none';
+  if (!goals && !affectedJoints.length && !injuries && !medicalHistory && surgeryStatus === 'unsure' && painLevel === 'unsure') {
+    return null;
+  }
+  return { goals, affectedJoints, injuries, medicalHistory, surgeryStatus, painLevel };
+}
+
+function buildReportExerciseSnapshot() {
+  if (!latestReportData) return null;
+  const tips = (latestReportData.improvementPlan || []).map((item) => `${item.title}: ${item.guidance}`).slice(0, 3);
+  return {
+    name: latestReportData.pred?.displayName || 'Completed movement session',
+    formScore: latestReportData.onnxAssessment?.formScore ?? latestReportData.metrics?.smoothness ?? 0,
+    reps: latestReportData.metrics?.reps ?? 0,
+    cues: latestReportData.onnxAssessment?.cues || [],
+    jointAngles: `${latestReportData.metrics?.primaryRom || 0}° primary ROM, ${latestReportData.metrics?.symmetry || 0}% symmetry`,
+    needsCorrection: Boolean(latestReportData.onnxAssessment?.needsCorrection),
+    reportSummary: tips.join(' | '),
+  };
+}
+
+async function requestSarvamCoach({ mode, question = '', exercise = null, speak = false }) {
+  return optionalApi('/api/sarvam-coach', {
+    method: 'POST',
+    body: JSON.stringify({
+      mode,
+      languageCode: selectedLanguageCode,
+      question,
+      speak,
+      exercise: exercise || latestLiveExerciseSnapshot || buildReportExerciseSnapshot() || { name: $('#liveExercise')?.selectedOptions?.[0]?.textContent || 'Mobility exercise' },
+      profileSnapshot: getProfileSnapshot(),
+    }),
+  });
+}
+
+async function maybeRequestLiveSarvamFeedback(snapshot, force = false) {
+  if (!snapshot || snapshot.isRest || sarvamLiveInFlight || activeMicRecorder) return;
+  const now = performance.now();
+  const signature = `${selectedLanguageCode}|${snapshot.name}|${snapshot.needsCorrection}|${(snapshot.cues || [])[0] || ''}`;
+  const elapsed = now - lastSarvamLiveAt;
+  if (!force && elapsed < 7000) return;
+  if (!force && signature === lastSarvamLiveSignature && elapsed < 14000) return;
+
+  sarvamLiveInFlight = true;
+  lastSarvamLiveAt = now;
+  lastSarvamLiveSignature = signature;
+  try {
+    const data = await requestSarvamCoach({
+      mode: 'live',
+      exercise: snapshot,
+      speak: voiceAutoPlay && !activeMicRecorder,
+    });
+    const replyEl = $('#sarvamCoachReply');
+    const replayBtn = $('#replayCoachAudioBtn');
+    if (replyEl && data.reply) replyEl.textContent = data.reply;
+    latestCoachAudioBase64 = data.audioBase64 || null;
+    if (replayBtn) replayBtn.hidden = !data.reply;
+    if (voiceAutoPlay && data.reply && !activeMicRecorder) {
+      playBase64Audio(data.audioBase64, data.reply, data.languageCode);
+    }
+  } catch {
+    // Keep live loop silent on network hiccups
+  } finally {
+    sarvamLiveInFlight = false;
+  }
+}
+
+async function askCoachQuestion(questionText) {
+  const question = questionText.trim();
+  if (question.length < 2) {
+    showToast('Speak or type a question first.');
+    return;
+  }
+  const askBtn = $('#askCoachBtn');
+  const replyEl = $('#sarvamCoachReply');
+  const replayBtn = $('#replayCoachAudioBtn');
+  if (askBtn) {
+    askBtn.disabled = true;
+    askBtn.textContent = 'Thinking…';
+  }
+  if (replyEl) replyEl.textContent = 'Preparing tailored coaching in your selected language…';
+  try {
+    const data = await requestSarvamCoach({
+      mode: 'ask',
+      question,
+      speak: voiceAutoPlay,
+    });
+    if (replyEl) replyEl.textContent = data.reply;
+    latestCoachAudioBase64 = data.audioBase64 || null;
+    if (replayBtn) replayBtn.hidden = false;
+    if (voiceAutoPlay) {
+      playBase64Audio(data.audioBase64, data.reply, data.languageCode);
+    }
+  } catch (error) {
+    if (replyEl) replyEl.textContent = error.message;
+    showToast(error.message);
+  } finally {
+    if (askBtn) {
+      askBtn.disabled = false;
+      askBtn.textContent = 'Ask AI';
+    }
+  }
+}
+
+$('#askCoachBtn')?.addEventListener('click', () => {
+  askCoachQuestion($('#coachQuestionInput')?.value || '');
+});
+
+$('#coachQuestionInput')?.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    askCoachQuestion(event.currentTarget.value || '');
+  }
+});
+
+$('#replayCoachAudioBtn')?.addEventListener('click', () => {
+  const text = $('#sarvamCoachReply')?.textContent || '';
+  playBase64Audio(latestCoachAudioBase64, text, selectedLanguageCode);
+});
+
+$('#micCoachBtn')?.addEventListener('click', async () => {
+  const micBtn = $('#micCoachBtn');
+  const heardLine = $('#coachHeardLine');
+  const questionInput = $('#coachQuestionInput');
+  if (!micBtn) return;
+
+  if (activeMicRecorder) {
+    const recorder = activeMicRecorder;
+    activeMicRecorder = null;
+    micBtn.classList.remove('is-listening');
+    micBtn.disabled = true;
+    micBtn.textContent = '⏳ Transcribing…';
+    try {
+      const audioBlob = await recorder.stop();
+      const { audioBase64, mimeType } = await blobToWavBase64(audioBlob);
+      const sttResult = await optionalApi('/api/sarvam-stt', {
+        method: 'POST',
+        body: JSON.stringify({
+          audioBase64,
+          mimeType,
+          languageCode: selectedLanguageCode,
+        }),
+      });
+      const transcript = (sttResult.transcript || '').trim();
+      if (!transcript) {
+        showToast('Could not catch speech. Please speak clearly and try again.');
+        return;
+      }
+      if (heardLine) {
+        heardLine.hidden = false;
+        heardLine.textContent = `Heard (${sttResult.languageCode || selectedLanguageCode}): "${transcript}"`;
+      }
+      if (questionInput) questionInput.value = transcript;
+      await askCoachQuestion(transcript);
+    } catch (error) {
+      showToast(error.message || 'Voice transcription failed.');
+    } finally {
+      micBtn.disabled = false;
+      micBtn.textContent = '🎤 Speak';
+    }
+    return;
+  }
+
+  try {
+    stopSpeaking();
+    activeMicRecorder = await startMicCapture();
+    micBtn.classList.add('is-listening');
+    micBtn.textContent = '⏹ Stop & ask';
+    if (heardLine) {
+      heardLine.hidden = false;
+      heardLine.textContent = 'Listening… tap "Stop & ask" when done speaking.';
+    }
+  } catch (error) {
+    activeMicRecorder = null;
+    showToast(error.message || 'Could not access microphone.');
+  }
+});
+
+async function explainReportInSelectedLanguage() {
+  const summaryEl = $('#reportCoachSummary');
+  const btn = $('#translateReportBtn');
+  const snapshot = buildReportExerciseSnapshot();
+  if (!snapshot || !summaryEl) {
+    showToast('Record or analyze a video first.');
+    return;
+  }
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Generating…';
+  }
+  summaryEl.hidden = false;
+  summaryEl.textContent = 'Preparing guidance in your selected language…';
+  try {
+    const data = await requestSarvamCoach({
+      mode: 'report',
+      exercise: snapshot,
+      speak: voiceAutoPlay,
+    });
+    summaryEl.textContent = data.reply;
+    if (voiceAutoPlay) {
+      playBase64Audio(data.audioBase64, data.reply, data.languageCode);
+    }
+  } catch (error) {
+    summaryEl.textContent = error.message;
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🌐 Explain in selected language';
+    }
+  }
+}
+
+$('#translateReportBtn')?.addEventListener('click', () => {
+  explainReportInSelectedLanguage();
 });
 
 
