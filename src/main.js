@@ -40,42 +40,108 @@ function showToast(message) {
   clearTimeout(toastTimeout);
   toastTimeout = setTimeout(() => toast.classList.remove('show'), 3800);
 }
-let installPromptEvent = null;
+let installPromptEvent = window.__deferredInstallPrompt || null;
 const installButtons = [...document.querySelectorAll('.install-app-button')];
 const isInstalledApp = () => window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
 function refreshInstallButtons() {
   const supported = 'serviceWorker' in navigator && window.isSecureContext;
   for (const button of installButtons) button.hidden = !supported || isInstalledApp();
 }
+async function triggerNativeInstall() {
+  const promptEvent = installPromptEvent || window.__deferredInstallPrompt;
+  if (!promptEvent) return false;
+  installPromptEvent = null;
+  window.__deferredInstallPrompt = null;
+  await promptEvent.prompt();
+  const result = await promptEvent.userChoice;
+  if (result.outcome === 'accepted') {
+    showToast('Joints and Giggles is being installed.');
+    $('#installDialog')?.close();
+  }
+  refreshInstallButtons();
+  return true;
+}
+function openInstallGuide() {
+  const dialog = $('#installDialog');
+  if (!dialog) return;
+  const ua = navigator.userAgent || '';
+  const isIOS = /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isSafari = isIOS && /safari/i.test(ua) && !/crios|fxios|edgios|opios/i.test(ua);
+  const isAndroid = /android/i.test(ua);
+  const lead = $('#installDialogLead');
+  const steps = $('#installSteps');
+  const retryBtn = $('#installPromptRetryBtn');
+  steps.replaceChildren();
+  retryBtn.hidden = !(installPromptEvent || window.__deferredInstallPrompt);
+
+  let items = [];
+  if (isIOS && !isSafari) {
+    lead.textContent = 'Apple only allows installing web apps from Safari on iPhone and iPad.';
+    items = [
+      'Copy this website link and open it in Safari.',
+      'Tap the Share icon (square with an up arrow) at the bottom of Safari.',
+      'Scroll down and tap "Add to Home Screen", then tap Add.'
+    ];
+  } else if (isIOS) {
+    lead.textContent = 'Add Joints and Giggles to your iPhone or iPad Home Screen in 3 quick taps:';
+    items = [
+      'Tap the Share icon (square with an up arrow) in Safari’s toolbar.',
+      'Scroll down and choose "Add to Home Screen".',
+      'Tap "Add" in the top-right corner.'
+    ];
+  } else if (isAndroid) {
+    lead.textContent = 'Your browser did not trigger the automatic install popup yet — you can install directly from the browser menu:';
+    items = [
+      'Tap the browser menu button (⋮ in Chrome/Edge or ≡ in Brave) near the address bar.',
+      'Tap "Install app" or "Add to Home screen".',
+      'Confirm "Install" — the app icon will appear on your home screen.'
+    ];
+  } else {
+    lead.textContent = 'Install Joints and Giggles directly from your browser:';
+    items = [
+      'Click the Install icon in the right side of your address bar, or open the browser menu (⋮).',
+      'Choose "Install Joints and Giggles" / "Apps → Install this site as an app".'
+    ];
+  }
+  for (const text of items) {
+    const li = document.createElement('li');
+    li.textContent = text;
+    steps.append(li);
+  }
+  if (!dialog.open) dialog.showModal();
+}
+
 window.addEventListener('beforeinstallprompt', (event) => {
   event.preventDefault();
   installPromptEvent = event;
+  window.__deferredInstallPrompt = event;
+  refreshInstallButtons();
+  const retryBtn = $('#installPromptRetryBtn');
+  if (retryBtn) retryBtn.hidden = false;
 });
 window.addEventListener('appinstalled', () => {
   installPromptEvent = null;
+  window.__deferredInstallPrompt = null;
   refreshInstallButtons();
+  $('#installDialog')?.close();
   showToast('Joints and Giggles was added to your device.');
 });
+$('#closeInstallDialog')?.addEventListener('click', () => $('#installDialog')?.close());
+$('#installDialogOkBtn')?.addEventListener('click', () => $('#installDialog')?.close());
+$('#installPromptRetryBtn')?.addEventListener('click', () => { triggerNativeInstall().catch(() => {}); });
 for (const button of installButtons) button.addEventListener('click', async () => {
-  if (installPromptEvent) {
-    const promptEvent = installPromptEvent;
-    installPromptEvent = null;
-    await promptEvent.prompt();
-    const result = await promptEvent.userChoice;
-    if (result.outcome === 'accepted') showToast('Joints and Giggles is being installed.');
-    refreshInstallButtons();
-    return;
-  }
-  const isAppleMobile = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  showToast(isAppleMobile
-    ? 'To install, open Share in Safari and choose Add to Home Screen.'
-    : 'Open your browser menu and choose Install app or Add to Home screen.');
+  const triggered = await triggerNativeInstall().catch(() => false);
+  if (!triggered) openInstallGuide();
 });
 refreshInstallButtons();
 if ('serviceWorker' in navigator && window.isSecureContext) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch((error) => console.warn('Offline app setup failed:', error));
-  });
+  const registerSw = () => {
+    navigator.serviceWorker
+      .register('/sw.js', { scope: '/', updateViaCache: 'none' })
+      .catch((error) => console.warn('Offline app setup failed:', error));
+  };
+  if (document.readyState === 'complete') registerSw();
+  else window.addEventListener('load', registerSw);
 }
 function setStatus(message, kind = 'info') {
   const box = $('#liveFeedback');

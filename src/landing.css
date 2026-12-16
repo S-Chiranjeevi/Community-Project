@@ -786,8 +786,32 @@ body.landing-active .app-shell {
 @media (max-width: 640px) {
   .lp-nav-inner,
   .lp-container {
-    padding-left: 16px;
-    padding-right: 16px;
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+
+  .lp-nav-inner {
+    flex-wrap: wrap;
+    gap: 10px;
+    padding-top: 10px;
+    padding-bottom: 10px;
+  }
+
+  .lp-brand {
+    font-size: 16px;
+  }
+
+  .lp-nav-actions {
+    gap: 6px;
+    margin-left: auto;
+  }
+
+  .lp-nav-actions .lp-btn-soft,
+  .lp-nav-actions .lp-btn-ghost,
+  .lp-nav-actions .lp-btn-primary {
+    padding: 7px 10px;
+    font-size: 11px;
+    border-radius: 9px;
   }
 
   .lp-trust-strip,

@@ -1,7 +1,6 @@
-const CACHE_NAME = 'rehabrise-shell-v1';
-const CORE_URLS = [
-  '/',
-  '/manifest.webmanifest',
+const CACHE_NAME = 'joints-giggles-shell-v2';
+const REQUIRED_URLS = ['/', '/manifest.webmanifest'];
+const OPTIONAL_URLS = [
   '/icons/icon.svg',
   '/icons/icon-192.png',
   '/icons/icon-512.png',
@@ -12,25 +11,29 @@ const CORE_URLS = [
 self.addEventListener('install', (event) => {
   event.waitUntil((async () => {
     const cache = await caches.open(CACHE_NAME);
-    await cache.addAll(CORE_URLS);
+    await cache.addAll(REQUIRED_URLS);
+    await Promise.allSettled(
+      OPTIONAL_URLS.map(async (url) => {
+        const res = await fetch(url, { cache: 'no-cache' });
+        if (res.ok) await cache.put(url, res);
+      })
+    );
 
-    // Pre-cache the production JS and CSS linked from the app shell so the
-    // first installed launch can also render offline.
-    const response = await fetch('/', { cache: 'no-cache' });
-    if (response.ok) {
-      const html = await response.clone().text();
-      const assets = new Set();
-      for (const match of html.matchAll(/(?:src|href)=["']([^"']+\.(?:js|css)(?:\?[^"']*)?)["']/gi)) {
-        const url = new URL(match[1], self.location.origin);
-        if (url.origin === self.location.origin) assets.add(url.href);
-      }
-      await Promise.all([...assets].map(async (url) => {
-        try {
+    try {
+      const response = await fetch('/', { cache: 'no-cache' });
+      if (response.ok) {
+        const html = await response.clone().text();
+        const assets = new Set();
+        for (const match of html.matchAll(/(?:src|href)=["']([^"']+\.(?:js|css)(?:\?[^"']*)?)["']/gi)) {
+          const url = new URL(match[1], self.location.origin);
+          if (url.origin === self.location.origin) assets.add(url.href);
+        }
+        await Promise.allSettled([...assets].map(async (url) => {
           const asset = await fetch(url, { cache: 'no-cache' });
           if (asset.ok) await cache.put(url, asset);
-        } catch { /* The shell remains installable if an optional asset is unavailable. */ }
-      }));
-    }
+        }));
+      }
+    } catch { /* App shell remains installable even if optional pre-cache fails. */ }
     await self.skipWaiting();
   })());
 });
@@ -38,7 +41,11 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
     const keys = await caches.keys();
-    await Promise.all(keys.filter((key) => key.startsWith('rehabrise-shell-') && key !== CACHE_NAME).map((key) => caches.delete(key)));
+    await Promise.all(
+      keys
+        .filter((key) => (key.startsWith('rehabrise-shell-') || key.startsWith('joints-giggles-shell-')) && key !== CACHE_NAME)
+        .map((key) => caches.delete(key))
+    );
     await self.clients.claim();
   })());
 });
@@ -64,7 +71,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (!['script', 'style', 'font', 'image'].includes(request.destination)) return;
+  if (!['script', 'style', 'font', 'image', 'manifest'].includes(request.destination)) return;
   event.respondWith((async () => {
     try {
       const response = await fetch(request);
