@@ -10,7 +10,6 @@ const toast = $('#toast');
 let toastTimeout;
 let clerk;
 let clerkConfigured = false;
-let currentCheckin = '';
 let mountedAuthMode = null;
 let lastAuthenticatedUserId = null;
 let cameraStream;
@@ -495,7 +494,6 @@ $('#recommendForm').addEventListener('submit', async (event) => {
       body: JSON.stringify({
         requirements: form.elements.requirements.value.trim(),
         consentToGemini: true,
-        dailyCheckin: currentCheckin,
       }),
     });
     renderRecommendations(data);
@@ -845,14 +843,6 @@ function stopCamera() {
   updateMovementMetrics();
 }
 
-const moodAdvice = { Tight: 'Take it extra gently or rest. Don’t exercise through pain.', Okay: 'Go slowly, stay comfortable, and pause if anything feels unusual.', Good: 'Keep your movement steady and within a comfortable range.', Great: 'Build gradually. You can always take a break.' };
-document.querySelectorAll('.mood-option').forEach((button) => button.addEventListener('click', () => {
-  document.querySelectorAll('.mood-option').forEach((option) => option.classList.remove('active'));
-  button.classList.add('active');
-  currentCheckin = button.dataset.mood || '';
-  $('#checkinResult').textContent = moodAdvice[button.dataset.mood];
-  if (button.dataset.mood === 'Tight') setStatus('You reported feeling tight. Consider resting; don’t push through discomfort.', 'warning');
-}));
 $('.today-label').textContent = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
 document.querySelectorAll('.nav-link').forEach((link) => link.addEventListener('click', () => {
   document.querySelectorAll('.nav-link').forEach((item) => item.classList.remove('active'));
@@ -1029,7 +1019,6 @@ window.addEventListener('beforeunload', () => {
   $('#lpFooterStartBtn')?.addEventListener('click', () => openAuthModal('sign-up'));
   $('#lpPreviewLabBtn')?.addEventListener('click', () => enterAppWorkspace('#session'));
   $('#lpFooterLabBtn')?.addEventListener('click', () => enterAppWorkspace('#session'));
-  $('#backToLandingBtn')?.addEventListener('click', showLandingPage);
 })();
 
 clerkInitPromise = initializeClerk().catch((error) => {
