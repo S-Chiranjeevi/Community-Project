@@ -2,8 +2,24 @@ import './landing.css';
 import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
 import { OnnxFormCoach } from './onnxCoach.js';
 import { EXERCISE_CATALOG } from './formCoach.js';
+import { mediapipeToCanon16 } from './poseFeatures.js';
 import { extractKinematicFeatures, classifyExercise } from './kinematics/classifier.js';
 import { computeClinicalMetrics } from './kinematics/metrics.js';
+import {
+  extractFrameAngles,
+  capturePoseSnapshot,
+  selectAndDescribeMotionKeyframes,
+  buildImprovementPlan,
+  blobToDataUrl,
+  buildFullHtmlReport
+} from './motionReport.js';
+import {
+  saveSessionToVault,
+  listVaultSessions,
+  getVaultSession,
+  deleteVaultSession,
+  clearVaultSessions
+} from './sessionVault.js';
 
 const $ = (selector) => document.querySelector(selector);
 const toast = $('#toast');
@@ -24,6 +40,16 @@ let lastCueAt = 0;
 const onnxCoach = new OnnxFormCoach();
 let activeHighlightJoints = new Set();
 let kinematicFrames = [];
+let mediaRecorder = null;
+let recordedChunks = [];
+let recordedImageFrames = [];
+let recordedCanonFrames = [];
+let recordedSnapshots = [];
+let recordedAssessment = null;
+let recordStartMs = 0;
+let lastSnapshotCaptureMs = 0;
+let recordTimerInterval = null;
+let activePlaybackUrl = null;
 const ANALYSIS_HISTORY_KEY = 'rehabrise.analysis-history.v1';
 const POSE_CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [3, 7], [0, 4], [4, 5], [5, 6], [6, 8], [9, 10],
@@ -619,20 +645,202 @@ $('#liveExercise').addEventListener('change', () => {
   const cat = EXERCISE_CATALOG[mode];
   setStatus(feedbackMessages[mode] || (cat ? `${cat.label}: ${cat.cue}` : 'Move slowly within your comfortable range.'));
 });
+function setPlaybackVideo(blob) {
+  const video = $('#cameraVideo');
+  if (!video || !blob) return;
+  if (activePlaybackUrl) {
+    URL.revokeObjectURL(activePlaybackUrl);
+    activePlaybackUrl = null;
+  }
+  activePlaybackUrl = URL.createObjectURL(blob);
+  video.pause();
+  video.srcObject = null;
+  video.classList.add('uploaded-video');
+  video.controls = true;
+  video.muted = false;
+  video.playsInline = true;
+  video.hidden = false;
+  $('#cameraPlaceholder').hidden = true;
+  video.src = activePlaybackUrl;
+}
+
+function pickRecorderMimeType() {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+  return candidates.find((type) => MediaRecorder.isTypeSupported?.(type)) || '';
+}
+
+function formatClock(ms) {
+  const sec = Math.max(0, Math.floor(ms / 1000));
+  const m = String(Math.floor(sec / 60)).padStart(2, '0');
+  const s = String(sec % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+async function startCameraStream() {
+  if (cameraStream) return true;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    showToast('Camera access needs HTTPS or localhost.');
+    return false;
+  }
+  if (activePlaybackUrl) {
+    URL.revokeObjectURL(activePlaybackUrl);
+    activePlaybackUrl = null;
+  }
+  cameraStream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } },
+    audio: false
+  });
+  const video = $('#cameraVideo');
+  video.controls = false;
+  video.muted = true;
+  video.classList.remove('uploaded-video');
+  video.src = '';
+  video.srcObject = cameraStream;
+  video.hidden = false;
+  await video.play();
+  $('#cameraPlaceholder').hidden = true;
+  $('#cameraStatus').textContent = 'Camera preview on · local processing';
+  $('#cameraButton').classList.add('camera-on');
+  $('#cameraButton').innerHTML = '<span>◉</span> Stop camera';
+  $('#poseBadge').classList.add('live');
+  $('#poseBadge').querySelector('span:last-child').textContent = 'Starting AI models…';
+  setStatus('Loading 3D pose tracking and on-device ONNX form assessment model…');
+  await startPoseModel();
+  return true;
+}
+
+function resetRecordingState() {
+  clearInterval(recordTimerInterval);
+  recordTimerInterval = null;
+  const recBtn = $('#recordButton');
+  if (recBtn) {
+    recBtn.classList.remove('recording');
+    recBtn.innerHTML = '<span>●</span> Record video';
+    recBtn.disabled = false;
+  }
+}
+
+async function stopAndAnalyzeRecording() {
+  if (!mediaRecorder || mediaRecorder.state === 'inactive') return;
+  const recBtn = $('#recordButton');
+  if (recBtn) {
+    recBtn.disabled = true;
+    recBtn.textContent = 'Analyzing recording…';
+  }
+  clearInterval(recordTimerInterval);
+  recordTimerInterval = null;
+
+  const stopPromise = new Promise((resolve) => {
+    mediaRecorder.onstop = resolve;
+  });
+  mediaRecorder.stop();
+  await stopPromise;
+
+  const mimeType = mediaRecorder.mimeType || 'video/webm';
+  const videoBlob = new Blob(recordedChunks, { type: mimeType });
+  const durationSec = Math.max(1, (performance.now() - recordStartMs) / 1000);
+  const frames = recordedImageFrames.slice();
+  const canonFrames = recordedCanonFrames.slice();
+  const snapshots = recordedSnapshots.slice();
+  const liveAssessment = recordedAssessment;
+  const ext = mimeType.includes('mp4') ? 'mp4' : 'webm';
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+  const fileName = `camera-session-${stamp}.${ext}`;
+
+  mediaRecorder = null;
+  recordedChunks = [];
+  resetRecordingState();
+  stopCamera();
+
+  if (frames.length < 8) {
+    setPlaybackVideo(videoBlob);
+    setStatus('Recording was too short or pose was not visible enough. Record 3+ seconds with your body in view.', 'warning');
+    return;
+  }
+
+  const sampleFps = Math.max(6, Math.min(30, frames.length / durationSec));
+  setPlaybackVideo(videoBlob);
+  await finalizeClipAnalysis({
+    frames,
+    canonFrames,
+    snapshots,
+    sampleFps,
+    durationSec,
+    videoBlob,
+    fileName,
+    sourceType: 'camera',
+    liveAssessment
+  });
+}
+
+async function startCameraRecording() {
+  if (typeof MediaRecorder === 'undefined') {
+    showToast('Video recording is not supported in this browser — try Upload video instead.');
+    return;
+  }
+  const ok = await startCameraStream();
+  if (!ok || !cameraStream) return;
+
+  recordedChunks = [];
+  recordedImageFrames = [];
+  recordedCanonFrames = [];
+  recordedSnapshots = [];
+  recordedAssessment = null;
+  recordStartMs = performance.now();
+  lastSnapshotCaptureMs = 0;
+
+  const mimeType = pickRecorderMimeType();
+  mediaRecorder = mimeType ? new MediaRecorder(cameraStream, { mimeType }) : new MediaRecorder(cameraStream);
+  mediaRecorder.ondataavailable = (e) => {
+    if (e.data && e.data.size > 0) recordedChunks.push(e.data);
+  };
+  mediaRecorder.start(250);
+
+  const recBtn = $('#recordButton');
+  if (recBtn) {
+    recBtn.classList.add('recording');
+    recBtn.innerHTML = '<span>■</span> Stop &amp; Analyze · 00:00';
+  }
+  recordTimerInterval = setInterval(() => {
+    const clock = formatClock(performance.now() - recordStartMs);
+    if (recBtn && mediaRecorder?.state === 'recording') {
+      recBtn.innerHTML = `<span>■</span> Stop &amp; Analyze · ${clock}`;
+    }
+    if (mediaRecorder?.state === 'recording') {
+      $('#poseBadge').querySelector('span:last-child').textContent = `● REC ${clock}`;
+    }
+  }, 500);
+  setStatus('Recording camera session… Perform your movement, then click "Stop & Analyze" to generate pictures, guidance, and save options.', 'info');
+}
+
 $('#cameraButton').addEventListener('click', async () => {
-  if (cameraStream) { stopCamera(); return; }
-  if (!navigator.mediaDevices?.getUserMedia) { showToast('Camera access needs HTTPS or localhost.'); return; }
+  if (cameraStream) {
+    if (mediaRecorder?.state === 'recording') {
+      await stopAndAnalyzeRecording();
+    } else {
+      stopCamera();
+    }
+    return;
+  }
   try {
-    cameraStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
-    const video = $('#cameraVideo'); video.classList.remove('uploaded-video'); video.src = ''; video.srcObject = cameraStream; video.hidden = false; await video.play();
-    $('#cameraPlaceholder').hidden = true; $('#cameraStatus').textContent = 'Camera preview on · local processing';
-    $('#cameraButton').classList.add('camera-on'); $('#cameraButton').innerHTML = '<span>◉</span> Stop camera';
-    $('#poseBadge').classList.add('live'); $('#poseBadge').querySelector('span:last-child').textContent = 'Starting AI models…';
-    setStatus('Loading 3D pose tracking and on-device ONNX form assessment model…');
-    await startPoseModel();
+    await startCameraStream();
   } catch (error) {
     stopCamera();
     setStatus(error.name === 'NotAllowedError' ? 'Camera permission was declined. Enable it in browser settings, then try again.' : `Could not start pose tracking: ${error.message}`, 'warning');
+  }
+});
+
+$('#recordButton')?.addEventListener('click', async () => {
+  if (mediaRecorder?.state === 'recording') {
+    await stopAndAnalyzeRecording();
+    return;
+  }
+  try {
+    await startCameraRecording();
+  } catch (error) {
+    resetRecordingState();
+    setStatus(`Could not record video: ${error.message}`, 'warning');
   }
 });
 async function startPoseModel() {
@@ -664,6 +872,32 @@ function predictFrame() {
       const worldPoints = Array.isArray(result.worldLandmarks?.[0]) ? result.worldLandmarks[0] : [];
       drawPose(points);
       processPose(points, worldPoints);
+      if (mediaRecorder?.state === 'recording' && points.length) {
+        recordedImageFrames.push(points);
+        const canon = worldPoints.length >= 25 ? mediapipeToCanon16(worldPoints, points) : null;
+        if (canon) recordedCanonFrames.push(canon);
+        const nowMs = performance.now();
+        if (nowMs - lastSnapshotCaptureMs >= 550) {
+          lastSnapshotCaptureMs = nowMs;
+          const elapsedSec = ((nowMs - recordStartMs) / 1000).toFixed(1);
+          const imageDataUrl = capturePoseSnapshot(video, points, {
+            mirror: true,
+            highlightJoints: activeHighlightJoints,
+            badgeText: `${elapsedSec}s`
+          });
+          if (imageDataUrl) {
+            recordedSnapshots.push({
+              timeSec: Number(elapsedSec),
+              angles: extractFrameAngles(points),
+              imageDataUrl
+            });
+            if (recordedSnapshots.length > 24) {
+              // Keep first, last, and evenly thin middle frames to limit memory use
+              recordedSnapshots = recordedSnapshots.filter((_, idx) => idx === 0 || idx === recordedSnapshots.length - 1 || idx % 2 === 0);
+            }
+          }
+        }
+      }
     } catch (error) {
       console.error('Pose tracking frame failed:', error);
       setStatus('Pose tracking stopped after a processing error. Stop and restart the camera to try again.', 'warning');
@@ -788,6 +1022,9 @@ function processPose(points, worldPoints) {
       : `Sh ${Math.round(kin.shMax)}° · El ${Math.round(Math.min(kin.lEl, kin.rEl))}°`;
 
     if (assessment) {
+      if (mediaRecorder?.state === 'recording' && !assessment.isRest) {
+        recordedAssessment = assessment;
+      }
       const confPct = Math.round(assessment.confidence * 100);
       $('#detectedMetric').textContent = assessment.isRest
         ? 'At rest'
@@ -828,6 +1065,11 @@ function estimateShoulderLift(points) {
   return torsoLength > 0 ? (hipY - shoulderY) / torsoLength : null;
 }
 function stopCamera() {
+  if (mediaRecorder && mediaRecorder.state !== 'inactive') {
+    try { mediaRecorder.stop(); } catch { /* Ignore cleanup stop error */ }
+  }
+  mediaRecorder = null;
+  resetRecordingState();
   cancelAnimationFrame(animationFrame);
   poseLandmarker?.close(); poseLandmarker = null;
   cameraStream?.getTracks().forEach((track) => track.stop()); cameraStream = null;
@@ -835,7 +1077,9 @@ function stopCamera() {
   activeHighlightJoints = new Set();
   onnxCoach.reset();
   renderFormCues([]);
-  $('#cameraVideo').srcObject = null; $('#cameraVideo').src = ''; $('#cameraVideo').classList.remove('uploaded-video'); $('#cameraVideo').hidden = true; $('#cameraPlaceholder').hidden = false;
+  const video = $('#cameraVideo');
+  video.controls = false;
+  video.srcObject = null; video.src = ''; video.classList.remove('uploaded-video'); video.hidden = true; $('#cameraPlaceholder').hidden = false;
   const canvas = $('#poseCanvas'); canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
   $('#cameraButton').classList.remove('camera-on'); $('#cameraButton').innerHTML = '<span>⌾</span> Start camera';
   $('#cameraStatus').textContent = 'Camera is off'; $('#poseBadge').classList.remove('live'); $('#poseBadge').querySelector('span:last-child').textContent = 'Camera off';
@@ -1036,18 +1280,37 @@ const EXERCISE_DISPLAY = {
   wall_walk: 'Wall Walk'
 };
 
-function renderKinematicReport(pred, metrics, sourceLabel) {
-  latestReportData = { pred, metrics, sourceLabel, generatedAt: new Date().toISOString() };
+function renderKinematicReport(reportData) {
+  latestReportData = reportData;
+  const { pred, metrics, onnxAssessment, keyframes = [], improvementPlan = [], sourceLabel, videoBlob, savedToVault } = reportData;
+
   if ($('#detectedMetric')) $('#detectedMetric').textContent = `${pred.displayName} (${Math.round(pred.confidence * 100)}%)`;
-  if ($('#formMetric')) $('#formMetric').textContent = `${metrics.smoothness} / 100`;
+  if ($('#formMetric')) {
+    $('#formMetric').textContent = onnxAssessment && !onnxAssessment.isRest
+      ? `${onnxAssessment.formScore}%`
+      : `${metrics.smoothness} / 100`;
+  }
   if ($('#angleMetric')) $('#angleMetric').textContent = `${metrics.primaryRom}° ROM`;
   $('#repMetric').textContent = String(metrics.reps);
 
   $('#kinematicReportPanel').hidden = false;
   $('#downloadReportBtn').hidden = false;
+  if ($('#saveSessionBtn')) {
+    $('#saveSessionBtn').hidden = false;
+    $('#saveSessionBtn').disabled = Boolean(savedToVault);
+    $('#saveSessionBtn').textContent = savedToVault ? '✓ Saved with video' : '💾 Save video & report';
+  }
+  if ($('#downloadVideoBtn')) {
+    $('#downloadVideoBtn').hidden = !videoBlob;
+  }
   if ($('#videoAnalysisHint')) $('#videoAnalysisHint').hidden = true;
   $('#reportTitle').textContent = sourceLabel;
   $('#reportExercise').textContent = `${pred.displayName} (${Math.round(pred.confidence * 100)}%)`;
+  if ($('#reportFormScore')) {
+    $('#reportFormScore').textContent = onnxAssessment && !onnxAssessment.isRest
+      ? `${onnxAssessment.formScore}% (${onnxAssessment.label})`
+      : `${metrics.smoothness} / 100`;
+  }
   $('#reportReps').textContent = String(metrics.reps);
   $('#reportRom').textContent = `${metrics.primaryRom}°`;
   $('#reportSymmetry').textContent = `${metrics.symmetry}%`;
@@ -1075,57 +1338,336 @@ function renderKinematicReport(pred, metrics, sourceLabel) {
     row.append(label, bar, val);
     probList.append(row);
   }
+
+  // Render Improvements & Technique Guidance
+  const impSection = $('#reportImprovementsSection');
+  const impList = $('#reportImprovementList');
+  if (impSection && impList) {
+    impList.replaceChildren();
+    for (const item of improvementPlan) {
+      const card = document.createElement('div');
+      const pLower = (item.priority || '').toLowerCase();
+      card.className = `improve-card ${pLower === 'focus' ? 'priority-focus' : pLower === 'good' ? 'priority-good' : ''}`;
+      const top = document.createElement('div');
+      top.className = 'improve-card-top';
+      const area = document.createElement('strong');
+      area.textContent = item.area;
+      const pill = document.createElement('span');
+      pill.className = 'improve-pill';
+      pill.textContent = item.priority;
+      top.append(area, pill);
+      const finding = document.createElement('p');
+      finding.textContent = item.finding;
+      const guidance = document.createElement('p');
+      guidance.textContent = item.guidance;
+      card.append(top, finding, guidance);
+      impList.append(card);
+    }
+    impSection.hidden = improvementPlan.length === 0;
+  }
+
+  // Render Motion-by-Motion Keyframe Pictures
+  const framesSection = $('#reportFramesSection');
+  const framesGrid = $('#reportFramesGrid');
+  if (framesSection && framesGrid) {
+    framesGrid.replaceChildren();
+    keyframes.forEach((frame, idx) => {
+      const card = document.createElement('article');
+      card.className = 'motion-frame-card';
+
+      const imgWrap = document.createElement('div');
+      imgWrap.className = 'motion-frame-img-wrap';
+      const img = document.createElement('img');
+      img.src = frame.imageDataUrl;
+      img.alt = `Motion snapshot ${idx + 1} (${frame.phaseLabel})`;
+      const badge = document.createElement('span');
+      badge.className = `motion-frame-status ${frame.status === 'improve' ? 'improve' : ''}`;
+      badge.textContent = frame.status === 'improve' ? 'Adjust Form' : 'Steady Form';
+      imgWrap.append(img, badge);
+
+      const body = document.createElement('div');
+      body.className = 'motion-frame-body';
+      const head = document.createElement('div');
+      head.className = 'motion-frame-head';
+      const phase = document.createElement('strong');
+      phase.textContent = `#${idx + 1} · ${frame.phaseLabel}`;
+      const time = document.createElement('span');
+      time.textContent = `${frame.timeSec}s`;
+      head.append(phase, time);
+
+      const angles = document.createElement('div');
+      angles.className = 'motion-frame-angles';
+      angles.textContent = frame.anglesSummary;
+
+      const details = document.createElement('p');
+      details.className = 'motion-frame-details';
+      details.textContent = frame.motionDetails;
+
+      const tip = document.createElement('p');
+      tip.className = 'motion-frame-tip';
+      const tipStrong = document.createElement('strong');
+      tipStrong.textContent = 'Improvement: ';
+      tip.append(tipStrong, document.createTextNode(frame.improvementGuidance));
+
+      body.append(head, angles, details, tip);
+      card.append(imgWrap, body);
+      framesGrid.append(card);
+    });
+    framesSection.hidden = keyframes.length === 0;
+  }
 }
 
-function readAnalysisHistory() {
+async function finalizeClipAnalysis({
+  frames,
+  canonFrames = [],
+  snapshots = [],
+  sampleFps,
+  durationSec,
+  videoBlob,
+  fileName,
+  sourceType = 'upload',
+  liveAssessment = null
+}) {
+  const features = extractKinematicFeatures(frames, sampleFps);
+  const pred = classifyExercise(features);
+  const metrics = computeClinicalMetrics(frames, pred.label, sampleFps);
+  if (Number.isFinite(durationSec) && durationSec > 0) {
+    metrics.durationSec = Number(durationSec.toFixed(1));
+  }
+
+  let onnxAssessment = liveAssessment;
+  if (!onnxAssessment && canonFrames.length >= 8) {
+    try {
+      await onnxCoach.init();
+      const selectedMode = $('#liveExercise')?.value || 'auto';
+      onnxAssessment = await onnxCoach.evaluateClip(canonFrames, selectedMode);
+    } catch (err) {
+      console.warn('ONNX clip evaluation skipped:', err);
+    }
+  }
+
+  const exKey = onnxAssessment && !onnxAssessment.isRest ? onnxAssessment.exercise : pred.label;
+  const keyframes = selectAndDescribeMotionKeyframes(snapshots, exKey, 6);
+  const improvementPlan = buildImprovementPlan(pred, metrics, onnxAssessment, keyframes);
+
+  const reportData = {
+    id: `session-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    pred,
+    metrics,
+    onnxAssessment,
+    keyframes,
+    improvementPlan,
+    sourceLabel: `${sourceType === 'camera' ? 'Camera' : 'Video'}: ${fileName}`,
+    fileName,
+    sourceType,
+    generatedAt: new Date().toISOString(),
+    videoBlob,
+    videoMimeType: videoBlob?.type || 'video/webm',
+    savedToVault: false
+  };
+
+  renderKinematicReport(reportData);
+  $('#visibilityMetric').textContent = `${frames.length} frames`;
+  $('#cameraStatus').textContent = `Analyzed "${fileName}" (${keyframes.length} snapshots)`;
+  $('#poseBadge').classList.remove('live');
+  $('#poseBadge').querySelector('span:last-child').textContent = `${pred.displayName} · ${Math.round(pred.confidence * 100)}%`;
+  setStatus(
+    `Analysis ready: ${pred.displayName} · ${metrics.reps} reps · ${keyframes.length} motion snapshots captured. Click "Save video & report" to store it.`,
+    'success'
+  );
+  $('#video-analysis')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function readLegacyHistory() {
   try {
     const parsed = JSON.parse(localStorage.getItem(ANALYSIS_HISTORY_KEY) || '[]');
     return Array.isArray(parsed) ? parsed.filter((item) => item && typeof item.title === 'string' && typeof item.createdAt === 'string').slice(0, 10) : [];
   } catch { return []; }
 }
-function renderAnalysisHistory() {
+
+async function renderAnalysisHistory() {
   const root = $('#analysisHistory');
   if (!root) return;
   root.replaceChildren();
-  const history = readAnalysisHistory();
-  if (!history.length) {
-    const empty = document.createElement('p'); empty.className = 'history-empty';
-    empty.textContent = 'Your completed video analyses will appear here.'; root.append(empty); return;
+
+  let vaultItems = [];
+  try {
+    vaultItems = await listVaultSessions(12);
+  } catch { /* Fallback to legacy text history if IndexedDB unavailable */ }
+
+  const legacy = readLegacyHistory();
+  if (!vaultItems.length && !legacy.length) {
+    const empty = document.createElement('p');
+    empty.className = 'history-empty';
+    empty.textContent = 'Record a camera session or upload a video, then click "Save video & report" to store it here.';
+    root.append(empty);
+    return;
   }
-  for (const item of history) {
-    const row = document.createElement('div'); row.className = 'history-item';
-    const name = document.createElement('strong'); name.textContent = item.title;
+
+  for (const item of vaultItems) {
+    const row = document.createElement('div');
+    row.className = 'history-item';
+
+    const left = document.createElement('div');
+    left.className = 'history-item-left';
+    const thumbUrl = item.reportData?.keyframes?.[0]?.imageDataUrl;
+    if (thumbUrl) {
+      const thumb = document.createElement('img');
+      thumb.className = 'history-thumb';
+      thumb.src = thumbUrl;
+      thumb.alt = item.title;
+      left.append(thumb);
+    }
+
+    const metaWrap = document.createElement('div');
+    const name = document.createElement('strong');
+    name.textContent = item.title;
+    const sizeMb = item.videoSizeBytes ? ` · ${(item.videoSizeBytes / (1024 * 1024)).toFixed(1)} MB video` : '';
+    const snapCount = item.reportData?.keyframes?.length ? ` · ${item.reportData.keyframes.length} pics` : '';
+    const detail = document.createElement('span');
+    detail.style.display = 'block';
+    detail.style.textAlign = 'left';
+    detail.textContent = `${item.exerciseLabel} · ${item.reps} reps · ${item.primaryRom}° ROM${snapCount}${sizeMb} · ${new Date(item.createdAt).toLocaleString()}`;
+    metaWrap.append(name, detail);
+    left.append(metaWrap);
+
+    const actions = document.createElement('div');
+    actions.className = 'history-actions';
+
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.className = 'history-btn';
+    openBtn.textContent = '▶ Open video & report';
+    openBtn.addEventListener('click', async () => {
+      const saved = await getVaultSession(item.id).catch(() => null);
+      if (!saved?.reportData) { showToast('Could not load saved session.'); return; }
+      if (cameraStream) stopCamera();
+      const loadedReport = {
+        ...saved.reportData,
+        id: saved.id,
+        videoBlob: saved.videoBlob || null,
+        videoMimeType: saved.videoMimeType || saved.videoBlob?.type || 'video/webm',
+        savedToVault: true
+      };
+      if (saved.videoBlob) {
+        setPlaybackVideo(saved.videoBlob);
+        $('#cameraStatus').textContent = `Loaded saved video: "${saved.title}"`;
+      }
+      renderKinematicReport(loadedReport);
+      $('#video-analysis')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+
+    const htmlBtn = document.createElement('button');
+    htmlBtn.type = 'button';
+    htmlBtn.className = 'history-btn';
+    htmlBtn.textContent = '⤓ HTML';
+    htmlBtn.addEventListener('click', async () => {
+      const saved = await getVaultSession(item.id).catch(() => null);
+      if (!saved?.reportData) return;
+      await triggerHtmlReportDownload({
+        ...saved.reportData,
+        videoBlob: saved.videoBlob || null,
+        videoMimeType: saved.videoMimeType || 'video/webm'
+      });
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.type = 'button';
+    delBtn.className = 'history-btn danger';
+    delBtn.textContent = '🗑';
+    delBtn.setAttribute('aria-label', `Delete ${item.title}`);
+    delBtn.addEventListener('click', async () => {
+      await deleteVaultSession(item.id).catch(() => {});
+      renderAnalysisHistory();
+    });
+
+    actions.append(openBtn, htmlBtn, delBtn);
+    row.append(left, actions);
+    root.append(row);
+  }
+
+  for (const item of legacy) {
+    const row = document.createElement('div');
+    row.className = 'history-item';
+    const name = document.createElement('strong');
+    name.textContent = item.title;
     const detail = document.createElement('span');
     detail.textContent = `${item.exercise} · ${item.reps} reps · ${item.rom}° ROM · ${new Date(item.createdAt).toLocaleString()}`;
-    row.append(name, detail); root.append(row);
+    row.append(name, detail);
+    root.append(row);
   }
 }
-function saveAnalysisHistory(pred, metrics, fileName) {
-  const item = { title: fileName.slice(0, 120), exercise: pred.displayName, reps: metrics.reps, rom: metrics.primaryRom, createdAt: new Date().toISOString() };
-  try { localStorage.setItem(ANALYSIS_HISTORY_KEY, JSON.stringify([item, ...readAnalysisHistory()].slice(0, 10))); }
-  catch { showToast('Analysis completed, but browser storage is unavailable.'); }
-  renderAnalysisHistory();
-}
-$('#clearHistoryButton')?.addEventListener('click', () => {
-  try { localStorage.removeItem(ANALYSIS_HISTORY_KEY); } catch { /* History remains unavailable in restricted storage modes. */ }
+
+$('#saveSessionBtn')?.addEventListener('click', async () => {
+  if (!latestReportData) return;
+  const btn = $('#saveSessionBtn');
+  btn.disabled = true;
+  btn.textContent = 'Saving…';
+  try {
+    const { videoBlob, videoMimeType, ...serializableReport } = latestReportData;
+    await saveSessionToVault({
+      id: latestReportData.id,
+      title: latestReportData.fileName || latestReportData.sourceLabel,
+      sourceType: latestReportData.sourceType || 'camera',
+      createdAt: latestReportData.generatedAt,
+      exerciseLabel: latestReportData.pred.displayName,
+      formScore: latestReportData.onnxAssessment?.formScore ?? latestReportData.metrics.smoothness,
+      reps: latestReportData.metrics.reps,
+      primaryRom: latestReportData.metrics.primaryRom,
+      videoBlob: videoBlob || null,
+      videoMimeType: videoMimeType || videoBlob?.type || 'video/webm',
+      videoSizeBytes: videoBlob?.size || 0,
+      reportData: serializableReport
+    });
+    latestReportData.savedToVault = true;
+    btn.textContent = '✓ Saved with video';
+    showToast('Video and full motion report saved locally on your device.');
+    await renderAnalysisHistory();
+  } catch (err) {
+    btn.disabled = false;
+    btn.textContent = '💾 Save video & report';
+    showToast(`Could not save locally: ${err.message}`);
+  }
+});
+
+$('#clearHistoryButton')?.addEventListener('click', async () => {
+  try { localStorage.removeItem(ANALYSIS_HISTORY_KEY); } catch { /* Ignore */ }
+  await clearVaultSessions().catch(() => {});
   renderAnalysisHistory();
 });
 renderAnalysisHistory();
 
-$('#downloadReportBtn')?.addEventListener('click', () => {
-  if (!latestReportData) return;
-  const { pred, metrics, sourceLabel, generatedAt } = latestReportData;
-  const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const rows = Object.entries(pred.probabilities)
-    .sort((a, b) => b[1] - a[1])
-    .map(([cls, p]) => `<tr><td>${esc(EXERCISE_DISPLAY[cls] || cls)}</td><td>${Math.round(p * 100)}%</td></tr>`)
-    .join('');
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Physio-Vision Clinical Report</title><style>body{font-family:system-ui,sans-serif;max-width:760px;margin:40px auto;padding:0 20px;color:#183832}h1{margin-bottom:4px}.meta{color:#66756e;font-size:13px;margin-bottom:24px}.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:20px 0}.card{background:#f5f8f2;border:1px solid #e2eadb;border-radius:10px;padding:12px}.card span{display:block;font-size:12px;color:#62756a}.card strong{font-size:20px;display:block;margin-top:4px}table{width:100%;border-collapse:collapse;margin-top:16px}td,th{text-align:left;padding:8px 10px;border-bottom:1px solid #e7ece4}</style></head><body><h1>Physio-Vision Kinematic Report</h1><p class="meta">Source: ${esc(sourceLabel)} · Generated: ${esc(new Date(generatedAt).toLocaleString())}</p><div class="grid"><div class="card"><span>Detected Exercise</span><strong>${esc(pred.displayName)} (${Math.round(pred.confidence * 100)}%)</strong></div><div class="card"><span>Repetitions</span><strong>${metrics.reps}</strong></div><div class="card"><span>Primary ROM</span><strong>${metrics.primaryRom}°</strong></div><div class="card"><span>Bilateral Symmetry</span><strong>${metrics.symmetry}%</strong></div><div class="card"><span>Smoothness Score</span><strong>${metrics.smoothness} / 100</strong></div><div class="card"><span>Knee ROM</span><strong>${metrics.kneeRom}°</strong></div><div class="card"><span>Hip ROM</span><strong>${metrics.hipRom}°</strong></div><div class="card"><span>Shoulder ROM</span><strong>${metrics.shoulderRom}°</strong></div></div><h3>Exercise Classification Confidence</h3><table><thead><tr><th>Exercise</th><th>Confidence</th></tr></thead><tbody>${rows}</tbody></table><p class="meta" style="margin-top:28px">Student prototype · Estimates are derived from 2D MediaPipe pose landmarks and are not a clinical diagnosis.</p></body></html>`;
+async function triggerHtmlReportDownload(reportData) {
+  if (!reportData) return;
+  let videoDataUrl = null;
+  if (reportData.videoBlob && reportData.videoBlob.size <= 12 * 1024 * 1024) {
+    try { videoDataUrl = await blobToDataUrl(reportData.videoBlob); } catch { /* Omit video embed if encoding fails */ }
+  }
+  const html = buildFullHtmlReport(reportData, {
+    videoDataUrl,
+    videoMimeType: reportData.videoMimeType || reportData.videoBlob?.type || 'video/webm'
+  });
   const blob = new Blob([html], { type: 'text/html' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `kinematic-report-${pred.label}.html`;
+  a.download = `joints-giggles-report-${reportData.pred.label}.html`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+$('#downloadReportBtn')?.addEventListener('click', () => {
+  if (!latestReportData) return;
+  triggerHtmlReportDownload(latestReportData).catch((err) => showToast(`Report export failed: ${err.message}`));
+});
+
+$('#downloadVideoBtn')?.addEventListener('click', () => {
+  const blob = latestReportData?.videoBlob;
+  if (!blob) return;
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = latestReportData.fileName || `joints-giggles-session.${blob.type.includes('mp4') ? 'mp4' : 'webm'}`;
   a.click();
   URL.revokeObjectURL(url);
 });
@@ -1147,6 +1689,7 @@ $('#videoUpload')?.addEventListener('change', async (event) => {
   const video = $('#cameraVideo');
   const objectUrl = URL.createObjectURL(file);
   let landmarker = null;
+  let analysisCompleted = false;
   try {
     const vision = await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.35/wasm');
     const options = {
@@ -1158,6 +1701,7 @@ $('#videoUpload')?.addEventListener('change', async (event) => {
     catch { landmarker = await PoseLandmarker.createFromOptions(vision, options); }
 
     video.pause();
+    video.controls = false;
     video.srcObject = null;
     video.classList.add('uploaded-video');
     video.muted = true;
@@ -1177,15 +1721,36 @@ $('#videoUpload')?.addEventListener('change', async (event) => {
     const sampleFps = Math.min(15, Math.max(8, Math.round(180 / Math.max(duration, 1))));
     const step = 1 / sampleFps;
     const frames = [];
+    const canonFrames = [];
+    const snapshots = [];
+    const totalSteps = Math.max(1, Math.ceil(duration / step));
+    const snapInterval = Math.max(1, Math.floor(totalSteps / 14));
+    let stepIdx = 0;
+
     for (let t = 0; t < duration; t += step) {
       video.currentTime = t;
       await new Promise((resolve) => { video.onseeked = resolve; });
       const res = landmarker.detectForVideo(video, Math.round(t * 1000) + 1);
       const pts = res.landmarks?.[0] || [];
-      if (pts.length) frames.push(pts);
+      const worldPts = res.worldLandmarks?.[0] || [];
+      if (pts.length) {
+        frames.push(pts);
+        const canon = worldPts.length >= 25 ? mediapipeToCanon16(worldPts, pts) : null;
+        if (canon) canonFrames.push(canon);
+        if (stepIdx % snapInterval === 0 || t + step >= duration) {
+          const imageDataUrl = capturePoseSnapshot(video, pts, {
+            mirror: false,
+            badgeText: `${t.toFixed(1)}s`
+          });
+          if (imageDataUrl) {
+            snapshots.push({ timeSec: t, angles: extractFrameAngles(pts), imageDataUrl });
+          }
+        }
+      }
       drawPose(pts, false);
       const pct = Math.min(99, Math.round((t / duration) * 100));
       $('#poseBadge').querySelector('span:last-child').textContent = `Analyzing video · ${pct}%`;
+      stepIdx++;
     }
 
     if (frames.length < 10) {
@@ -1195,16 +1760,17 @@ $('#videoUpload')?.addEventListener('change', async (event) => {
       return;
     }
 
-    const features = extractKinematicFeatures(frames, sampleFps);
-    const pred = classifyExercise(features);
-    const metrics = computeClinicalMetrics(frames, pred.label, sampleFps);
-    renderKinematicReport(pred, metrics, `Video: ${file.name}`);
-    saveAnalysisHistory(pred, metrics, file.name);
-    $('#visibilityMetric').textContent = `${frames.length} frames`;
-    $('#cameraStatus').textContent = `Analyzed "${file.name}" (${frames.length} frames)`;
-    $('#poseBadge').classList.remove('live');
-    $('#poseBadge').querySelector('span:last-child').textContent = `${pred.displayName} · ${Math.round(pred.confidence * 100)}%`;
-    setStatus(`Video analyzed: ${pred.displayName} (${Math.round(pred.confidence * 100)}%) · ${metrics.reps} reps · ROM ${metrics.primaryRom}° · Symmetry ${metrics.symmetry}%`, 'success');
+    analysisCompleted = true;
+    await finalizeClipAnalysis({
+      frames,
+      canonFrames,
+      snapshots,
+      sampleFps,
+      durationSec: duration,
+      videoBlob: file,
+      fileName: file.name,
+      sourceType: 'upload'
+    });
   } catch (err) {
     console.error('Video analysis failed:', err);
     $('#poseBadge').classList.remove('live');
@@ -1213,6 +1779,7 @@ $('#videoUpload')?.addEventListener('change', async (event) => {
   } finally {
     landmarker?.close();
     URL.revokeObjectURL(objectUrl);
+    if (analysisCompleted) setPlaybackVideo(file);
     uploadLabel?.classList.remove('disabled');
     event.target.value = '';
   }

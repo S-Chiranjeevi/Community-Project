@@ -225,7 +225,7 @@ export const EXERCISE_CATALOG = {
   },
 };
 
-const FAULT_MESSAGES = {
+export const FAULT_MESSAGES = {
   squat: {
     shallow_rom: 'Bend your knees and hips a little deeper if comfortable.',
     excessive_trunk_lean: 'Keep your chest lifted and avoid leaning too far forward.',

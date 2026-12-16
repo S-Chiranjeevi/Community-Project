@@ -90,6 +90,40 @@ body.auth-required .app-shell,body.auth-required .toast{display:none}body.auth-r
 @media(max-width:600px){.toast{bottom:calc(82px + env(safe-area-inset-bottom));width:min(92vw,360px);text-align:center}}
 .install-dialog{width:min(430px,calc(100vw - 24px));min-height:0}
 .install-dialog::backdrop{background:#132d2380;backdrop-filter:blur(3px)}
+.record-button{border-color:#e8c5b6;background:#fff5f1;color:#9d3e23}
+.record-button:hover{background:#fde9e2;border-color:#dfa993}
+.record-button.recording{background:#b83921;border-color:#b83921;color:#fff;animation:pulse 1.4s infinite}
+.report-subblock{margin-top:20px;padding-top:16px;border-top:1px solid #edf0e9}
+.report-subtitle{font:700 14px var(--serif);color:#183832;margin:0 0 12px}
+.improvement-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px}
+.improve-card{border:1px solid #e5ebe1;border-left:4px solid var(--green);border-radius:11px;padding:11px 13px;background:#fafcf8}
+.improve-card.priority-focus{border-left-color:#d69554;background:#fffaf3}
+.improve-card.priority-good{border-left-color:#5ca26b;background:#f4f9f1}
+.improve-card-top{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:5px}
+.improve-card-top strong{font-size:11px;color:#183832}
+.improve-pill{font-size:9px;font-weight:700;padding:2px 8px;border-radius:999px;background:#eaf2df;color:#235e4c}
+.improve-card p{margin:0;font-size:10px;line-height:1.5;color:#54675e}
+.improve-card p+p{margin-top:5px;color:#183832;font-weight:500}
+.motion-frames-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:12px}
+.motion-frame-card{border:1px solid #e4eae0;border-radius:13px;overflow:hidden;background:#fcfdfb;display:flex;flex-direction:column}
+.motion-frame-img-wrap{position:relative;background:#122923;aspect-ratio:4/3;overflow:hidden}
+.motion-frame-img-wrap img{width:100%;height:100%;object-fit:cover;display:block}
+.motion-frame-status{position:absolute;top:8px;right:8px;font-size:9px;font-weight:700;padding:3px 8px;border-radius:999px;background:#eaf4e9;color:#235e4c}
+.motion-frame-status.improve{background:#fff1de;color:#8a561e}
+.motion-frame-body{padding:11px 12px;display:grid;gap:6px}
+.motion-frame-head{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11px;color:#183832}
+.motion-frame-head span{font-size:10px;font-weight:600;color:#62756a}
+.motion-frame-angles{font-size:9.5px;font-weight:600;color:#367965}
+.motion-frame-details{font-size:10px;line-height:1.45;color:#52645b;margin:0}
+.motion-frame-tip{font-size:10px;line-height:1.45;color:#183832;background:#f3f7ef;border-radius:8px;padding:7px 9px;margin:0}
+.history-item-left{display:flex;align-items:center;gap:10px;min-width:0}
+.history-thumb{width:54px;height:40px;border-radius:7px;object-fit:cover;background:#122923;flex:none}
+.history-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.history-btn{border:1px solid #d5e2d2;background:#fff;color:#2f6550;border-radius:7px;padding:6px 10px;font:600 9.5px var(--sans);cursor:pointer}
+.history-btn:hover{background:#edf4e7}
+.history-btn.danger{border-color:#ebd4cb;color:#99432a}
+.history-btn.danger:hover{background:#fff1ec}
+@media(max-width:600px){.session-actions{grid-template-columns:1fr}.motion-frames-grid,.improvement-grid{grid-template-columns:1fr}.history-item{flex-direction:column;align-items:stretch}.history-actions{justify-content:flex-start}}
 .short-demo-link{display:flex;align-items:center;gap:10px;min-height:58px;margin-top:10px;padding:9px 11px;border:1px solid #f0d9d6;border-radius:11px;background:linear-gradient(110deg,#fff8f6,#fffdfb);color:#513f3d;text-decoration:none;transition:border-color .18s,background .18s,transform .18s}.short-demo-link:hover{border-color:#e8aaa4;background:#fff4f1;transform:translateY(-1px)}.short-demo-link:focus-visible{outline:3px solid #d7867b;outline-offset:2px}.short-demo-play{width:34px;height:34px;flex:none;display:grid;place-items:center;border-radius:10px;background:#fbe7e4;color:#c83232;font-size:13px;padding-left:2px}.short-demo-copy{display:grid;gap:3px;min-width:0}.short-demo-copy small{font-size:8px;line-height:1.3;letter-spacing:.65px;color:#a66d67;overflow-wrap:anywhere}.short-demo-copy strong{font-size:10px;color:#584440}.short-demo-arrow{margin-left:auto;flex:none;color:#bd625a;font-size:15px}@media(max-width:600px){.short-demo-link{min-height:60px;padding:10px 12px}.short-demo-copy small{font-size:9px}.short-demo-copy strong{font-size:12px}}
 /* Larger, clearer dashboard type with less cramped helper text. */
 body{font-size:16px}
