@@ -8,12 +8,13 @@ const POSE_CONNECTIONS = [
   [28, 30], [29, 31], [30, 32], [27, 31], [28, 32]
 ];
 
-function angle2D(a, b, c) {
+function angle2D(a, b, c, aspectRatio = 1) {
   if (!a || !b || !c) return null;
-  if (!Number.isFinite(a.x) || !Number.isFinite(b.x) || !Number.isFinite(c.x)) return null;
-  const v1x = a.x - b.x;
+  if ([a, b, c].some((point) => !Number.isFinite(point.x) || !Number.isFinite(point.y) || (point.visibility ?? 1) < 0.45)) return null;
+  const xScale = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 1;
+  const v1x = (a.x - b.x) * xScale;
   const v1y = a.y - b.y;
-  const v2x = c.x - b.x;
+  const v2x = (c.x - b.x) * xScale;
   const v2y = c.y - b.y;
   const n1 = Math.hypot(v1x, v1y);
   const n2 = Math.hypot(v2x, v2y);
@@ -22,20 +23,23 @@ function angle2D(a, b, c) {
   return Math.round((Math.acos(cos) * 180) / Math.PI);
 }
 
-function spineTilt2D(lm) {
+function spineTilt2D(lm, aspectRatio = 1) {
   const ls = lm[11], rs = lm[12], lh = lm[23], rh = lm[24];
-  if (!ls || !rs || !lh || !rh) return null;
+  if ([ls, rs, lh, rh].some((point) => !point || !Number.isFinite(point.x) || !Number.isFinite(point.y) || (point.visibility ?? 1) < 0.45)) return null;
   const sx = (ls.x + rs.x) / 2;
   const sy = (ls.y + rs.y) / 2;
   const hx = (lh.x + rh.x) / 2;
   const hy = (lh.y + rh.y) / 2;
-  const norm = Math.hypot(sx - hx, sy - hy);
+  const xScale = Number.isFinite(aspectRatio) && aspectRatio > 0 ? aspectRatio : 1;
+  const dx = (sx - hx) * xScale;
+  const dy = sy - hy;
+  const norm = Math.hypot(dx, dy);
   if (norm < 1e-6) return null;
-  const cos = Math.max(-1, Math.min(1, (hy - sy) / norm));
+  const cos = Math.max(-1, Math.min(1, -dy / norm));
   return Math.round((Math.acos(cos) * 180) / Math.PI);
 }
 
-export function extractFrameAngles(lm) {
+export function extractFrameAngles(lm, aspectRatio = 1) {
   if (!lm || lm.length < 29) {
     return {
       leftKnee: null, rightKnee: null,
@@ -46,15 +50,15 @@ export function extractFrameAngles(lm) {
     };
   }
   return {
-    leftKnee: angle2D(lm[23], lm[25], lm[27]),
-    rightKnee: angle2D(lm[24], lm[26], lm[28]),
-    leftHip: angle2D(lm[11], lm[23], lm[25]),
-    rightHip: angle2D(lm[12], lm[24], lm[26]),
-    leftShoulder: angle2D(lm[23], lm[11], lm[13]),
-    rightShoulder: angle2D(lm[24], lm[12], lm[14]),
-    leftElbow: angle2D(lm[11], lm[13], lm[15]),
-    rightElbow: angle2D(lm[12], lm[14], lm[16]),
-    spineTilt: spineTilt2D(lm)
+    leftKnee: angle2D(lm[23], lm[25], lm[27], aspectRatio),
+    rightKnee: angle2D(lm[24], lm[26], lm[28], aspectRatio),
+    leftHip: angle2D(lm[11], lm[23], lm[25], aspectRatio),
+    rightHip: angle2D(lm[12], lm[24], lm[26], aspectRatio),
+    leftShoulder: angle2D(lm[23], lm[11], lm[13], aspectRatio),
+    rightShoulder: angle2D(lm[24], lm[12], lm[14], aspectRatio),
+    leftElbow: angle2D(lm[11], lm[13], lm[15], aspectRatio),
+    rightElbow: angle2D(lm[12], lm[14], lm[16], aspectRatio),
+    spineTilt: spineTilt2D(lm, aspectRatio)
   };
 }
 
@@ -154,7 +158,7 @@ function evaluateSingleFrame(record, idx, total, peakIdx, exKey, isUpper) {
   let needsAttention = false;
   const faultHints = FAULT_MESSAGES[exKey] || {};
 
-  // Symmetry check
+  // Compare left-right movement range when both sides were measured.
   const lrDiff = isUpper
     ? (angles.leftShoulder !== null && angles.rightShoulder !== null ? Math.abs(angles.leftShoulder - angles.rightShoulder) : 0)
     : (angles.leftKnee !== null && angles.rightKnee !== null ? Math.abs(angles.leftKnee - angles.rightKnee) : 0);
@@ -278,17 +282,17 @@ export function buildImprovementPlan(pred, metrics, onnxAssessment, keyframes = 
 
   if (Number.isFinite(metrics.symmetry) && metrics.symmetry < 85) {
     plan.push({
-      area: 'Bilateral Symmetry',
+      area: 'Left-right movement range',
       priority: 'Focus',
-      finding: `Left vs. right symmetry was ${metrics.symmetry}% (target ≥ 85%).`,
+      finding: `Left vs. right movement-range score was ${metrics.symmetry}% (reference: 85%).`,
       guidance: faultMsgs.asymmetry || 'Slow down your repetitions and match range of motion evenly across both left and right sides.'
     });
-  } else {
+  } else if (Number.isFinite(metrics.symmetry)) {
     plan.push({
-      area: 'Bilateral Symmetry',
+      area: 'Left-right movement range',
       priority: 'Good',
-      finding: `Left vs. right symmetry measured ${metrics.symmetry}%.`,
-      guidance: 'Your left and right movement ranges stayed well balanced throughout the session.'
+      finding: `Left vs. right movement-range score was ${metrics.symmetry}%.`,
+      guidance: 'Your measured left and right movement ranges were similar in this clip.'
     });
   }
 
@@ -308,11 +312,20 @@ export function buildImprovementPlan(pred, metrics, onnxAssessment, keyframes = 
     });
   }
 
-  if (metrics.primaryRom < 45 && exKey !== 'single_leg_balance') {
+  if (Number.isFinite(metrics.measurementCoverage) && metrics.measurementCoverage < 50) {
+    plan.push({
+      area: 'Pose visibility',
+      priority: 'Focus',
+      finding: `Only ${metrics.measurementCoverage}% of frames had reliable landmarks for the primary movement measure.`,
+      guidance: 'Step back, improve lighting, and keep the joints used for this movement visible throughout the clip. Metrics may be incomplete.'
+    });
+  }
+
+  if (Number.isFinite(metrics.primaryRom) && metrics.measurementCoverage >= 50 && metrics.primaryRom < 45 && exKey !== 'single_leg_balance') {
     plan.push({
       area: 'Range of Motion (ROM)',
       priority: 'Tip',
-      finding: `Primary joint ROM measured ${metrics.primaryRom}° across ${metrics.reps} rep(s).`,
+      finding: `Primary joint ROM measured ${metrics.primaryRom}° across ${metrics.reps ?? '—'} measured rep(s).`,
       guidance: faultMsgs.shallow_rom || 'Gradually explore a slightly wider range only if it stays completely comfortable and pain-free.'
     });
   }
@@ -327,7 +340,7 @@ export function buildImprovementPlan(pred, metrics, onnxAssessment, keyframes = 
     });
   }
 
-  if (catalog?.cue) {
+  if (catalog?.cue && !catalog.isRest) {
     plan.push({
       area: 'Core Technique Cue',
       priority: 'Reference',
@@ -366,6 +379,21 @@ export function buildFullHtmlReport(reportData, { videoDataUrl = null, videoMime
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
   }[c]));
+  const symmetryLabel = Number.isFinite(metrics.symmetry) ? `${Math.round(metrics.symmetry)}%` : '—';
+  const modelScoreLabel = Number.isFinite(pred.confidence) ? `${Math.round(pred.confidence * 100)}% model score` : '—';
+  const coverageLabel = Number.isFinite(metrics.measurementCoverage) ? `${metrics.measurementCoverage}%` : '—';
+  const degreesLabel = (value) => Number.isFinite(value) ? `${Math.round(value)}°` : '—';
+  const scoreLabel = (value) => Number.isFinite(value) ? `${Math.round(value)} / 100` : '—';
+  const controlLabel = onnxAssessment?.isRest
+    ? 'Movement State'
+    : onnxAssessment
+      ? 'AI Form Score'
+      : 'Movement Control Estimate';
+  const controlScore = onnxAssessment?.isRest
+    ? 'At rest'
+    : onnxAssessment
+      ? `${onnxAssessment.formScore}% (${esc(onnxAssessment.label)})`
+      : scoreLabel(metrics.smoothness);
 
   const probRows = Object.entries(pred.probabilities || {})
     .sort((a, b) => b[1] - a[1])
@@ -401,10 +429,6 @@ export function buildFullHtmlReport(reportData, { videoDataUrl = null, videoMime
   const videoBlock = videoDataUrl
     ? `<section class="section"><h2>Recorded Session Video</h2><video controls playsinline src="${videoDataUrl}" type="${esc(videoMimeType)}" style="width:100%;max-height:420px;border-radius:14px;background:#122923"></video></section>`
     : '';
-
-  const formScoreDisplay = onnxAssessment && !onnxAssessment.isRest
-    ? `${onnxAssessment.formScore}% (${esc(onnxAssessment.label)})`
-    : `${metrics.smoothness} / 100`;
 
   return `<!doctype html>
 <html lang="en">
@@ -459,17 +483,19 @@ export function buildFullHtmlReport(reportData, { videoDataUrl = null, videoMime
   <section class="section">
     <h2>Biomechanical Summary</h2>
     <div class="grid">
-      <div class="card"><span>Detected Exercise</span><strong>${esc(pred.displayName)} (${Math.round(pred.confidence * 100)}%)</strong></div>
-      <div class="card"><span>AI Form / Control</span><strong>${formScoreDisplay}</strong></div>
-      <div class="card"><span>Repetitions</span><strong>${metrics.reps}</strong></div>
-      <div class="card"><span>Primary ROM</span><strong>${metrics.primaryRom}°</strong></div>
-      <div class="card"><span>Bilateral Symmetry</span><strong>${metrics.symmetry}%</strong></div>
-      <div class="card"><span>Smoothness Score</span><strong>${metrics.smoothness} / 100</strong></div>
-      <div class="card"><span>Knee ROM</span><strong>${metrics.kneeRom}°</strong></div>
-      <div class="card"><span>Hip ROM</span><strong>${metrics.hipRom}°</strong></div>
-      <div class="card"><span>Shoulder ROM</span><strong>${metrics.shoulderRom}°</strong></div>
+      <div class="card"><span>Detected Exercise</span><strong>${esc(pred.displayName)} (${modelScoreLabel})</strong></div>
+      <div class="card"><span>${controlLabel}</span><strong>${controlScore}</strong></div>
+      <div class="card"><span>Repetitions</span><strong>${metrics.reps ?? '—'}</strong></div>
+      <div class="card"><span>Primary ROM estimate</span><strong>${degreesLabel(metrics.primaryRom)}</strong></div>
+      <div class="card"><span>Left-right movement-range score</span><strong>${symmetryLabel}</strong></div>
+      <div class="card"><span>Reliable pose frames</span><strong>${coverageLabel}</strong></div>
+      <div class="card"><span>Smoothness estimate</span><strong>${scoreLabel(metrics.smoothness)}</strong></div>
+      <div class="card"><span>Knee ROM estimate</span><strong>${degreesLabel(metrics.kneeRom)}</strong></div>
+      <div class="card"><span>Hip ROM estimate</span><strong>${degreesLabel(metrics.hipRom)}</strong></div>
+      <div class="card"><span>Shoulder ROM estimate</span><strong>${degreesLabel(metrics.shoulderRom)}</strong></div>
       <div class="card"><span>Session Duration</span><strong>${metrics.durationSec}s</strong></div>
     </div>
+    <p>Angles and ranges are 2D camera estimates affected by pose visibility and camera view. Model scores are not calibrated probabilities.</p>
   </section>
 
   ${videoBlock}
@@ -485,8 +511,9 @@ export function buildFullHtmlReport(reportData, { videoDataUrl = null, videoMime
   </section>
 
   <section class="section">
-    <h2>Exercise Classification Confidence</h2>
-    <table><thead><tr><th>Exercise</th><th>Score</th><th>Confidence</th></tr></thead><tbody>${probRows}</tbody></table>
+    <h2>Exercise model scores</h2>
+    <p>These percentages are raw model scores or forest vote shares, not calibrated probabilities.</p>
+    <table><thead><tr><th>Exercise</th><th>Score</th><th>Model score</th></tr></thead><tbody>${probRows}</tbody></table>
   </section>
 
   <p class="foot">Joints and Giggles · Generated locally on your device from MediaPipe 3D/2D pose landmarks. Experimental movement guidance, not a medical diagnosis.</p>

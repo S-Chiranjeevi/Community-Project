@@ -68,9 +68,9 @@
       <p>Upload recorded exercise videos (<code>.mp4</code>, <code>.mov</code>, <code>.webm</code>) for instant biomechanical breakdown:</p>
       <ul>
         <li><strong>30-D Feature Extraction:</strong> Knee, hip, spine, shoulder angles, FFT motion tempo, and sway</li>
-        <li><strong>Random Forest Classifier:</strong> Browser-ported multi-tree ensemble outputs per-class confidence</li>
-        <li><strong>Clinical Metrics &amp; History:</strong> Reps, Primary ROM, Bilateral Symmetry, Smoothness (0–100), plus local history</li>
-        <li><strong>HTML Clinical Report:</strong> One-click download of a standalone <code>kinematic-report-*.html</code> summary</li>
+        <li><strong>Random Forest Classifier:</strong> Browser-ported multi-tree ensemble outputs per-class vote scores</li>
+        <li><strong>Estimated Movement Metrics &amp; History:</strong> Reps, primary ROM, left-right range score, smoothness estimate, plus local history</li>
+        <li><strong>HTML Movement Report:</strong> One-click download of a standalone <code>kinematic-report-*.html</code> summary</li>
       </ul>
     </td>
   </tr>
@@ -81,7 +81,7 @@
       <ul>
         <li><strong>Hero 3D Kinematic Rig:</strong> Articulated figure animating Squat, Lunge, Balance &amp; Wall Walk with X-Ray Vectors</li>
         <li><strong>3D Joint Goniometer:</strong> Interactive angle explorer for Knee Flexion, Shoulder Elevation &amp; Cervical Rotation</li>
-        <li><strong>Installable PWA:</strong> Offline app shell manifest, icons, and service worker (<code>public/sw.js</code>)</li>
+        <li><strong>Installable PWA:</strong> Offline app shell plus on-demand caching for the ONNX model and WASM after first use (<code>public/sw.js</code>)</li>
       </ul>
     </td>
     <td width="50%" valign="top">
@@ -102,6 +102,8 @@
 
 Trained across four public 3D exercise &amp; rehabilitation pose datasets mapped into a unified 16-joint 3D anatomical skeleton (`+X = Left`, `+Y = Up`, `+Z = Forward`) matching MediaPipe Pose `worldLandmarks`:
 
+The deployed `RehabFormNet` is a residual temporal convolution network (ResTCN) with a biomechanical feature branch and separate exercise, form-correctness, and fault outputs. It is not an ST-GCN. It consumes 60-frame sequences of 122 pose-derived features.
+
 - **[REHAB24-6](https://zenodo.org/records/13305826)** (`3d_joints.zip`, `Segmentation.csv` — academic/non-commercial research)
 - **[IntelliRehabDS](https://zenodo.org/records/4610859)** (`IRDS_SkeletonData.zip` — CC BY 4.0)
 - **[UI-PRMD](https://zenodo.org/records/23104965)** (`UI_PRMD_Segmented.zip`, `UI_PRMD_Incorrect_Segmented.zip` — PDDL 1.0)
@@ -110,8 +112,10 @@ Trained across four public 3D exercise &amp; rehabilitation pose datasets mapped
 | Validation Metric (Subject-Disjoint 5-Fold OOF · `12,520` clips) | Score |
 | :--- | :--- |
 | **Overall Exercise Recognition (23 Classes)** | **`95.7%`** (`98.0%` MM-Fit · `97.9%` REHAB24-6 · `94.7%` UI-PRMD · `89.3%` IntelliRehabDS) |
-| **Clinical Form Correctness (`5,605` labeled reps)** | **`84.8%` acc** · **`83.0%` bal. acc** · **`0.909` ROC-AUC** |
+| **Dataset-labeled Form Correctness (`5,605` labeled reps)** | **`84.8%` acc** · **`83.0%` bal. acc** · **`0.909` ROC-AUC** |
 | **Form Fault Attribution (ROC-AUC)** | `excessive_trunk_lean` `0.871` · `tempo_instability` `0.863` · `asymmetry` `0.863` · `shallow_rom` `0.786` |
+
+These are reported subject-disjoint cross-validation results on the listed datasets, not an independent clinical study or a guarantee for every webcam, pose, or lighting setup. The repository does not include the source archives or saved evaluation artifacts, so those figures cannot be reproduced from a fresh checkout alone. Exercise percentages shown by the app are raw model scores or Random Forest vote shares, not calibrated probabilities.
 
 <details>
 <summary><strong>📋 Covered 23 Model Classes &amp; Training / ONNX Export Instructions</strong></summary>
@@ -149,15 +153,15 @@ For uploaded video files (`.mp4`, `.mov`, `.webm`), the client-side kinematic en
 
 <br />
 
-| Exercise Class | Internal Key | Primary Metric &amp; ROM | Rep Detection Rule | Clinical Output |
+| Exercise Class | Internal Key | Primary Metric &amp; ROM | Rep Detection Rule | Movement Summary |
 | :--- | :--- | :--- | :--- | :--- |
-| **Squat** | `squat` | Max L/R Knee ROM (`°`) | Hysteresis (`< 125°` → `> 155°`) | Reps, Knee/Hip ROM, Symmetry, Smoothness |
-| **Forward Lunge** | `forward_lunge` | Max L/R Knee ROM (`°`) | Hysteresis (`< 120°` → `> 155°`) | Reps, Knee/Hip ROM, Symmetry, Smoothness |
-| **Single-Leg Balance** | `single_leg_balance` | Max L/R Hip ROM (`°`) | Static balance hold (`0` reps) | Hip ROM, L/R Symmetry, Sway &amp; Smoothness |
-| **Wall Walk / Overhead Reach** | `wall_walk` | Max L/R Shoulder ROM (`°`) | Inverted hysteresis (`> 120°` → `< 60°`) | Reps, Shoulder ROM, Symmetry, Smoothness |
+| **Squat** | `squat` | Max L/R knee-angle range (`°`) | Hysteresis (`< 125°` → `> 155°`) | Estimated reps, ROM, left-right range score, smoothness estimate |
+| **Forward Lunge** | `forward_lunge` | Max L/R knee-angle range (`°`) | Hysteresis (`< 120°` → `> 155°`) | Estimated reps, ROM, left-right range score, smoothness estimate |
+| **Single-Leg Balance** | `single_leg_balance` | No balance score is computed | Static hold (`0` reps) | No primary ROM, symmetry, or balance score is claimed |
+| **Wall Walk / Overhead Reach** | `wall_walk` | Max L/R shoulder-angle range (`°`) | Hysteresis (`< 30°` → `> 65°`) | Estimated reps, shoulder ROM, left-right range score |
 
 <details>
-<summary><strong>📐 Inspect the 30-Dimensional Feature Vector &amp; Clinical Scoring Details</strong></summary>
+<summary><strong>📐 Inspect the 30-Dimensional Feature Vector &amp; Metric Details</strong></summary>
 
 1. **Frame Sampling (`src/main.js`):** Uploaded videos are decoded locally and sampled at `8–15 FPS` (`Math.min(15, Math.max(8, Math.round(180 / duration)))`).
 2. **30 Spatio-Temporal Features (`src/kinematics/classifier.js`):**
@@ -165,9 +169,11 @@ For uploaded video files (`.mp4`, `.mov`, `.webm`), the client-side kinematic en
    - **Range of Motion (`6`):** Left/right knee ROM (`2`), left/right hip ROM (`2`), spine ROM (`1`), and min-knee range (`1`)
    - **Postural Stability &amp; Reach (`7`):** Hip center X/Y sway (`2`), left/right wrist elevation (`2`), wrist asymmetry (`1`), hip vertical bounce (`1`), and arm-raised frame ratio (`1`)
    - **Temporal &amp; Coordination (`5`):** Dominant frequency via DFT (`motion_tempo_hz`), L/R knee correlation, mean trunk lean, knee-to-hip motion ratio, and clip duration (`5`; total `30` indices `0..29`)
-3. **Clinical Scoring (`src/kinematics/metrics.js`):**
-   - **Bilateral Symmetry (`0–100%`):** `100 × (1 − |ROM_L − ROM_R| / max(ROM_L, ROM_R))`
-   - **Smoothness (`0–100`):** Normalized exponential mapping of RMS angular jerk (`deg/s³`) over time: `round(100 × exp(−rmsJerk / 5000))`
+3. **Movement Metrics (`src/kinematics/metrics.js`):**
+   - **Left-right range score (`0–100%`):** `100 × (1 − |ROM_L − ROM_R| / max(ROM_L, ROM_R))`; omitted when both sides move less than 5°.
+   - **Smoothness estimate (`0–100`):** An empirical normalized mapping of RMS angular jerk (`deg/s³`) over time: `round(100 × exp(−rmsJerk / 5000))`; omitted for clips with less than 5° movement.
+   - The video pipeline measures angles from 2D image landmarks and corrects horizontal scale using the source video aspect ratio. Values are camera-view estimates, not clinical goniometry. Primary-movement landmark coverage below 50% or a movement range below 5° suppresses the rep count and primary ROM rather than presenting unreliable values.
+   - The 2D pipeline leaves rep counts unavailable for jumping jacks, sit-ups, shoulder rotations, and shoulder rolls because their movement cycles are not measured reliably by its current angle rules. Static balance has no ROM or smoothness score.
 
 </details>
 
@@ -234,7 +240,7 @@ Joints-and-Giggles/
 │   ├── kinematics/
 │   │   ├── classifier.js          # 30-D feature extraction & Random Forest inference
 │   │   ├── exercise_classifier.js # Exported decision-tree ensemble weights
-│   │   └── metrics.js             # ROM, bilateral symmetry, jerk smoothness & rep counters
+│   │   └── metrics.js             # Camera ROM estimates, range score, jerk smoothness & rep counters
 │   ├── three/
 │   │   └── biomechanicsScene.js   # Three.js 3D kinematic rig & interactive joint goniometer
 │   ├── formCoach.js               # 23-class form cues & reference percentile checks

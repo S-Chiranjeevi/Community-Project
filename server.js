@@ -493,24 +493,35 @@ async function callSarvamChat({ apiKey, messages, temperature = 0.25, maxTokens 
 
 async function callSarvamTts({ apiKey, text, languageCode }) {
   if (!SARVAM_TTS_CODES.has(languageCode)) return null;
-  const cleaned = String(text || '').replace(/[*_`#]/g, '').trim().slice(0, 650);
-  if (!cleaned) return null;
-  const response = await fetch('https://api.sarvam.ai/text-to-speech', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      'api-subscription-key': apiKey,
-    },
-    body: JSON.stringify({
-      text: cleaned,
-      target_language_code: languageCode,
-      model: 'bulbul:v3',
-      speaker: 'shubh',
-    }),
-  });
-  if (!response.ok) return null;
-  const payload = await response.json().catch(() => null);
-  return Array.isArray(payload?.audios) && payload.audios[0] ? payload.audios[0] : null;
+  const raw = String(text || '').replace(/[*_`#]/g, '').trim();
+  if (!raw) return null;
+  const cleaned = raw.length <= 520 ? raw : raw.slice(0, 520).replace(/\s+\S*$/, '');
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await fetch('https://api.sarvam.ai/text-to-speech', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'api-subscription-key': apiKey,
+        },
+        body: JSON.stringify({
+          text: cleaned,
+          target_language_code: languageCode,
+          model: 'bulbul:v3',
+          speaker: 'shubh',
+          pace: 1.0,
+        }),
+      });
+      if (!response.ok) continue;
+      const payload = await response.json().catch(() => null);
+      if (Array.isArray(payload?.audios) && payload.audios[0]) {
+        return payload.audios[0];
+      }
+    } catch {
+      // Retry once on transient network hiccup
+    }
+  }
+  return null;
 }
 
 async function callSarvamStt({ apiKey, audioBuffer, mimeType, languageCode }) {

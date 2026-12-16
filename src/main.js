@@ -25,7 +25,8 @@ import {
   blobToWavBase64,
   startMicCapture,
   playBase64Audio,
-  stopSpeaking
+  stopSpeaking,
+  isSpeakingNow
 } from './sarvamVoice.js';
 import {
   populateLanguageSelects,
@@ -36,6 +37,7 @@ import {
 const $ = (selector) => document.querySelector(selector);
 const percentLabel = (value) => Number.isFinite(value) ? `${Math.round(value)}%` : '—';
 const countLabel = (value) => Number.isFinite(value) ? String(value) : '—';
+const repSummary = (value) => Number.isFinite(value) ? `${value} rep${value === 1 ? '' : 's'}` : 'rep count unavailable';
 const angleLabel = (value) => Number.isFinite(value) ? `${Math.round(value)}°` : '—';
 const scoreLabel = (value) => Number.isFinite(value) ? `${Math.round(value)} / 100` : '—';
 const poseAspectRatio = () => {
@@ -1036,7 +1038,7 @@ function drawPose(landmarks, mirror = true) {
 function processPose(points, worldPoints) {
   if (!points.length) { setStatus('I can’t see a full pose yet. Adjust the camera or your position.'); $('#visibilityMetric').textContent = 'No pose'; return; }
   const mode = $('#liveExercise').value;
-  if (mode === 'auto-kinematic') {
+  if (mode === 'auto-kinematic' || (mode === 'auto' && !onnxCoach.session)) {
     const bodyIndices = [11, 12, 13, 14, 15, 16, 23, 24, 25, 26, 27, 28];
     const vis = bodyIndices.filter((i) => (points[i]?.visibility ?? 0) > 0.4).length / bodyIndices.length;
     $('#visibilityMetric').textContent = `${Math.round(vis * 100)}%`;
@@ -1123,6 +1125,8 @@ function processPose(points, worldPoints) {
       $('#formMetric').textContent = assessment.isRest
         ? 'Ready'
         : `${assessment.formScore}% · ${assessment.needsCorrection ? 'Fix' : 'Good'}`;
+      const formCell = $('#formMetricCell');
+      if (formCell?.firstChild?.nodeType === Node.TEXT_NODE) formCell.firstChild.textContent = assessment.isRest ? 'Movement state ' : 'Form score ';
       activeHighlightJoints = assessment.highlightJoints || new Set();
       if (repCompleted || performance.now() - lastCueAt > 750) {
         lastCueAt = performance.now();
@@ -1396,9 +1400,11 @@ function renderKinematicReport(reportData) {
 
   if ($('#detectedMetric')) $('#detectedMetric').textContent = `${pred.displayName} (score ${percentLabel(pred.confidence)})`;
   if ($('#formMetric')) {
-    $('#formMetric').textContent = onnxAssessment && !onnxAssessment.isRest
-      ? `${onnxAssessment.formScore}%`
-      : scoreLabel(metrics.smoothness);
+    $('#formMetric').textContent = onnxAssessment?.isRest
+      ? 'At rest'
+      : onnxAssessment
+        ? `${onnxAssessment.formScore}%`
+        : scoreLabel(metrics.smoothness);
   }
   if ($('#angleMetric')) $('#angleMetric').textContent = Number.isFinite(metrics.primaryRom) ? `${angleLabel(metrics.primaryRom)} ROM` : '—';
   $('#repMetric').textContent = countLabel(metrics.reps);
@@ -1416,7 +1422,7 @@ function renderKinematicReport(reportData) {
   if ($('#cameraSavedBar')) {
     $('#cameraSavedBar').hidden = false;
     if ($('#cameraSavedLabel')) {
-      $('#cameraSavedLabel').textContent = `${pred.displayName} · ${countLabel(metrics.reps)} reps · ${keyframes.length} snapshots ready`;
+      $('#cameraSavedLabel').textContent = `${pred.displayName} · ${repSummary(metrics.reps)} · ${keyframes.length} snapshots ready`;
     }
     if ($('#quickSaveSessionBtn')) {
       $('#quickSaveSessionBtn').disabled = Boolean(savedToVault);
@@ -1430,11 +1436,13 @@ function renderKinematicReport(reportData) {
   $('#reportTitle').textContent = sourceLabel;
   $('#reportExercise').textContent = `${pred.displayName} (score ${percentLabel(pred.confidence)})`;
   if ($('#reportFormScore')) {
-    $('#reportFormScore').textContent = onnxAssessment && !onnxAssessment.isRest
-      ? `${onnxAssessment.formScore}% (${onnxAssessment.label})`
-      : scoreLabel(metrics.smoothness);
+    $('#reportFormScore').textContent = onnxAssessment?.isRest
+      ? 'At rest'
+      : onnxAssessment
+        ? `${onnxAssessment.formScore}% (${onnxAssessment.label})`
+        : scoreLabel(metrics.smoothness);
     const formMetricLabel = $('#reportFormScore').previousElementSibling;
-    if (formMetricLabel) formMetricLabel.textContent = onnxAssessment && !onnxAssessment.isRest ? 'AI form score' : 'Movement control estimate';
+    if (formMetricLabel) formMetricLabel.textContent = onnxAssessment?.isRest ? 'Movement state' : onnxAssessment ? 'AI form score' : 'Movement control estimate';
   }
   $('#reportReps').textContent = countLabel(metrics.reps);
   $('#reportRom').textContent = angleLabel(metrics.primaryRom);
@@ -1462,6 +1470,13 @@ function renderKinematicReport(reportData) {
 
   const probList = $('#reportProbList');
   probList.replaceChildren();
+  if (!$('#reportScoresHeading')) {
+    const heading = document.createElement('h4');
+    heading.id = 'reportScoresHeading';
+    heading.className = 'report-subtitle';
+    heading.textContent = 'Exercise model scores';
+    probList.before(heading);
+  }
   const entries = Object.entries(pred.probabilities || {}).sort((a, b) => b[1] - a[1]);
   for (const [cls, prob] of entries) {
     const pct = Math.round(prob * 100);
@@ -1587,14 +1602,17 @@ async function finalizeClipAnalysis({
   }
 
   const selectedMode = $('#liveExercise')?.value || 'auto';
-  const hasOnnxExercise = Boolean(onnxAssessment && !onnxAssessment.isRest && onnxAssessment.exercise);
-  const effectiveLabel = hasOnnxExercise
-    ? onnxAssessment.exercise
-    : (selectedMode !== 'auto' && selectedMode !== 'auto-kinematic' ? selectedMode : rfPred.label);
-  const effectiveDisplayName = hasOnnxExercise
+  const onnxDetectedRest = Boolean(onnxAssessment?.isRest);
+  const hasOnnxExercise = Boolean(onnxAssessment && !onnxDetectedRest && onnxAssessment.exercise);
+  const effectiveLabel = onnxDetectedRest
+    ? 'resting_idle'
+    : hasOnnxExercise
+      ? onnxAssessment.exercise
+      : (selectedMode !== 'auto' && selectedMode !== 'auto-kinematic' ? selectedMode : rfPred.label);
+  const effectiveDisplayName = onnxDetectedRest || hasOnnxExercise
     ? onnxAssessment.label
     : (EXERCISE_CATALOG[effectiveLabel]?.label || rfPred.displayName);
-  const effectiveConfidence = hasOnnxExercise
+  const effectiveConfidence = hasOnnxExercise || onnxDetectedRest
     ? onnxAssessment.confidence
     : scoreForExercise(rfPred.probabilities, effectiveLabel);
 
@@ -1603,7 +1621,7 @@ async function finalizeClipAnalysis({
     label: effectiveLabel,
     displayName: effectiveDisplayName,
     confidence: effectiveConfidence,
-    probabilities: hasOnnxExercise && onnxAssessment.probabilities
+    probabilities: (hasOnnxExercise || onnxDetectedRest) && onnxAssessment.probabilities
       ? onnxAssessment.probabilities
       : rfPred.probabilities
   };
@@ -1612,11 +1630,11 @@ async function finalizeClipAnalysis({
   if (Number.isFinite(durationSec) && durationSec > 0) {
     metrics.durationSec = Number(durationSec.toFixed(1));
   }
-  if (Number.isFinite(liveReps) && liveReps > (metrics.reps ?? 0)) {
+  if (['neck-range', 'shoulder-rolls'].includes(effectiveLabel) && Number.isFinite(liveReps) && liveReps > 0) {
     metrics.reps = liveReps;
   }
 
-  const keyframes = selectAndDescribeMotionKeyframes(snapshots, effectiveLabel, 6);
+  const keyframes = onnxDetectedRest ? [] : selectAndDescribeMotionKeyframes(snapshots, effectiveLabel, 6);
   const improvementPlan = buildImprovementPlan(pred, metrics, onnxAssessment, keyframes);
   if (frames.length < 8) {
     improvementPlan.unshift({
@@ -1649,7 +1667,7 @@ async function finalizeClipAnalysis({
   $('#poseBadge').classList.remove('live');
   $('#poseBadge').querySelector('span:last-child').textContent = `${pred.displayName} · score ${percentLabel(pred.confidence)}`;
   setStatus(
-    `Analysis ready: ${pred.displayName} · ${countLabel(metrics.reps)} reps · ${keyframes.length} motion snapshots captured. Click "Save video & report" to store it.`,
+    `Analysis ready: ${pred.displayName} · ${repSummary(metrics.reps)} · ${keyframes.length} motion snapshots captured. Click "Save video & report" to store it.`,
     'success'
   );
   $('#video-analysis')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -2109,6 +2127,7 @@ async function requestSarvamCoach({ mode, question = '', exercise = null, speak 
 
 async function maybeRequestLiveSarvamFeedback(snapshot, force = false) {
   if (!snapshot || snapshot.isRest || sarvamLiveInFlight || activeMicRecorder) return;
+  if (!force && voiceAutoPlay && isSpeakingNow()) return;
   const now = performance.now();
   const signature = `${selectedLanguageCode}|${snapshot.name}|${snapshot.needsCorrection}|${(snapshot.cues || [])[0] || ''}`;
   const elapsed = now - lastSarvamLiveAt;

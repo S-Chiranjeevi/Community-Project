@@ -1,7 +1,12 @@
-// Browser helpers for microphone capture -> 16 kHz mono WAV -> Sarvam STT / TTS playback
+// Browser helpers for microphone capture -> 16 kHz mono WAV -> STT & neural TTS playback
 export { COACH_LANGUAGES } from './i18n.js';
 
+const SARVAM_NATIVE_VOICE_CODES = new Set([
+  'en-IN', 'kn-IN', 'hi-IN', 'ta-IN', 'te-IN', 'ml-IN', 'mr-IN', 'bn-IN', 'gu-IN', 'pa-IN', 'od-IN',
+]);
+
 let activeAudioElement = null;
+let activeAudioObjectUrl = null;
 
 function arrayBufferToBase64(buffer) {
   const bytes = new Uint8Array(buffer);
@@ -11,6 +16,15 @@ function arrayBufferToBase64(buffer) {
     binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
   }
   return btoa(binary);
+}
+
+function base64WavToObjectUrl(audioBase64) {
+  const binary = atob(audioBase64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
 }
 
 function encodeMonoWav16k(floatSamples, sampleRate) {
@@ -26,11 +40,14 @@ function encodeMonoWav16k(floatSamples, sampleRate) {
 
   writeString(0, 'RIFF');
   view.setUint32(4, 36 + targetLength * 2, true);
-  writeString(8, 'WAVE');
+  view.setUint8(8, 'W'.charCodeAt(0));
+  view.setUint8(9, 'A'.charCodeAt(0));
+  view.setUint8(10, 'V'.charCodeAt(0));
+  view.setUint8(11, 'E'.charCodeAt(0));
   writeString(12, 'fmt ');
   view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM
-  view.setUint16(22, 1, true); // mono
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
   view.setUint32(24, targetRate, true);
   view.setUint32(28, targetRate * 2, true);
   view.setUint16(32, 2, true);
@@ -124,15 +141,27 @@ export async function startMicCapture() {
   };
 }
 
+export function isSpeakingNow() {
+  if (activeAudioElement && !activeAudioElement.paused && !activeAudioElement.ended) {
+    return true;
+  }
+  return Boolean('speechSynthesis' in window && window.speechSynthesis.speaking);
+}
+
 export function stopSpeaking() {
   if (activeAudioElement) {
     try {
       activeAudioElement.pause();
-      activeAudioElement.src = '';
+      activeAudioElement.removeAttribute('src');
+      activeAudioElement.load();
     } catch {
       // ignore cleanup error
     }
     activeAudioElement = null;
+  }
+  if (activeAudioObjectUrl) {
+    try { URL.revokeObjectURL(activeAudioObjectUrl); } catch { /* ignore */ }
+    activeAudioObjectUrl = null;
   }
   if ('speechSynthesis' in window) {
     window.speechSynthesis.cancel();
@@ -143,20 +172,36 @@ export function playBase64Audio(audioBase64, fallbackText = '', languageCode = '
   stopSpeaking();
   if (audioBase64) {
     try {
-      const audio = new Audio(`data:audio/wav;base64,${audioBase64}`);
+      const objectUrl = base64WavToObjectUrl(audioBase64);
+      const audio = new Audio(objectUrl);
       activeAudioElement = audio;
+      activeAudioObjectUrl = objectUrl;
+      audio.addEventListener('ended', () => {
+        if (activeAudioObjectUrl === objectUrl) {
+          URL.revokeObjectURL(objectUrl);
+          activeAudioObjectUrl = null;
+          activeAudioElement = null;
+        }
+      }, { once: true });
       const playPromise = audio.play();
       if (playPromise && typeof playPromise.catch === 'function') {
-        playPromise.catch(() => {
-          speakWithBrowserFallback(fallbackText, languageCode);
+        playPromise.catch((err) => {
+          if (err?.name === 'AbortError') return;
+          // Only use browser TTS for non-Indian languages where Sarvam neural voice is not used
+          if (!SARVAM_NATIVE_VOICE_CODES.has(languageCode)) {
+            speakWithBrowserFallback(fallbackText, languageCode);
+          }
         });
       }
       return;
     } catch {
-      // Fallback below
+      // Ignore blob creation error
     }
   }
-  speakWithBrowserFallback(fallbackText, languageCode);
+  // Never replace Kannada/Indian male Sarvam voice with mismatched browser female OS voice
+  if (!SARVAM_NATIVE_VOICE_CODES.has(languageCode)) {
+    speakWithBrowserFallback(fallbackText, languageCode);
+  }
 }
 
 function speakWithBrowserFallback(text, languageCode) {
@@ -165,6 +210,10 @@ function speakWithBrowserFallback(text, languageCode) {
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = languageCode || 'en-IN';
     utterance.rate = 0.98;
+    const voices = window.speechSynthesis.getVoices?.() || [];
+    const matching = voices.find((v) => v.lang?.toLowerCase() === (languageCode || '').toLowerCase())
+      || voices.find((v) => v.lang?.toLowerCase().startsWith((languageCode || '').split('-')[0].toLowerCase()));
+    if (matching) utterance.voice = matching;
     window.speechSynthesis.speak(utterance);
   } catch {
     // ignore speech synthesis errors

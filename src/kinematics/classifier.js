@@ -137,7 +137,7 @@ function fminSeries(a, b) {
 
 /**
  * Extract the 30-dimensional spatio-temporal feature vector from a sequence of
- * MediaPipe 33-landmark frames, matching python/classify.py exactly.
+ * MediaPipe 33-landmark frames for the exported four-class browser forest.
  */
 export function extractKinematicFeatures(frames, fps = 30) {
   const T = frames.length;
@@ -280,4 +280,10 @@ export function classifyExercise(features) {
     confidence: probs[bestIdx],
     probabilities: Object.fromEntries(modelData.classes.map((cls, i) => [cls, probs[i]]))
   };
+}
+
+/** Return the score for the class actually shown in the UI, if this model supports it. */
+export function scoreForExercise(probabilities, label) {
+  const score = probabilities?.[label];
+  return Number.isFinite(score) && score >= 0 && score <= 1 ? score : null;
 }

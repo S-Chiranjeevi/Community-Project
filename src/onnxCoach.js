@@ -61,7 +61,14 @@ export class OnnxFormCoach {
       this.session = await ort.InferenceSession.create(modelBuf, {
         executionProviders: ['wasm'],
       });
-    })();
+    })().catch((error) => {
+      // A transient network or WASM startup error should not permanently poison
+      // this coach instance with a rejected promise; allow the next session to retry.
+      this.session = null;
+      this.reference = null;
+      this.loadPromise = null;
+      throw error;
+    });
     return this.loadPromise;
   }
 
@@ -120,24 +127,34 @@ export class OnnxFormCoach {
     const faultLogits = Array.from(outputs.fault_logits.data);
 
     const exProbs = softmax(exLogits);
+    if (exProbs.length !== this.exercises.length) {
+      throw new Error(`Model returned ${exProbs.length} exercise classes, but ${this.exercises.length} labels are configured.`);
+    }
     let bestIdx = 0;
     for (let i = 1; i < exProbs.length; i++) {
       if (exProbs[i] > exProbs[bestIdx]) bestIdx = i;
     }
     const predictedName = this.exercises[bestIdx] || 'shoulder_flexion';
     const targetName = selectedMode !== 'auto' && EXERCISE_CATALOG[selectedMode] ? selectedMode : predictedName;
+    const targetIdx = selectedMode === 'auto' ? bestIdx : this.exercises.indexOf(targetName);
+    const targetScore = targetIdx >= 0 ? exProbs[targetIdx] : null;
     const okProbs = softmax(okLogits);
     const faultProbs = faultLogits.map(sigmoid);
     const metrics = computeBiomechanicalMetrics(resampled);
 
-    return buildFormAssessment({
+    const assessment = buildFormAssessment({
       exName: targetName,
-      exConfidence: selectedMode === 'auto' ? exProbs[bestIdx] : 1.0,
+      // In manual mode this is the model's score for the selected class, not 100% by assumption.
+      exConfidence: targetScore,
       okProb: okProbs[1],
       faultProbs,
       metrics,
       formReference: this.reference,
     });
+    return {
+      ...assessment,
+      probabilities: Object.fromEntries(this.exercises.map((name, index) => [name, exProbs[index]])),
+    };
   }
 
   async processFrame(worldLandmarks, imageLandmarks, nowMs, selectedMode = 'auto') {
