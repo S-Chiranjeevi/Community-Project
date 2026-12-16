@@ -1,5 +1,16 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <rect width="512" height="512" rx="112" fill="#183832" />
-  <path d="M78 270h91l57-119 87 211 54-108h74" fill="none" stroke="#d9edc8" stroke-width="27" stroke-linecap="round" stroke-linejoin="round" />
-  <circle cx="408" cy="254" r="18" fill="#d9edc8" />
+  <defs>
+    <linearGradient id="rrBg" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#215847" />
+      <stop offset="100%" stop-color="#367965" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="112" fill="url(#rrBg)" />
+  <g fill="#d7eb91">
+    <circle cx="236" cy="144" r="32" />
+    <path d="M116 134 C122 162, 166 184, 214 198 C252 210, 260 250, 220 294 C240 254, 232 232, 184 212 C136 192, 112 164, 112 140 C112 135, 115 132, 116 134 Z" />
+    <path d="M356 84 C364 120, 344 172, 290 218 C278 196, 290 170, 314 146 C334 126, 348 106, 354 84 Z" />
+    <path d="M276 234 C284 276, 258 310, 210 340 C174 364, 156 388, 146 414 C142 380, 158 338, 204 306 C242 278, 266 256, 276 234 Z" />
+    <path d="M294 288 C298 326, 270 356, 228 384 C198 404, 182 424, 174 446 C172 414, 188 382, 228 354 C264 328, 284 310, 294 288 Z" />
+  </g>
 </svg>
