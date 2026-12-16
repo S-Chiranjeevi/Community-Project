@@ -451,6 +451,24 @@ function renderRecommendations(data) {
     const repsPart = exercise.suggestedReps ? ` · ${exercise.suggestedReps}` : '';
     cue.textContent = `${exercise.durationMinutes} min${repsPart} · ${exercise.cue}`;
     card.append(title, reason, cue);
+    const shortDemo = document.createElement('a');
+    const shortsSearch = new URL('https://www.youtube.com/results');
+    shortsSearch.searchParams.set('search_query', `${exercise.name} exercise demonstration shorts`);
+    // YouTube's current Shorts type filter; the query also includes "shorts" as a graceful fallback.
+    shortsSearch.searchParams.set('sp', 'EgIQCQ==');
+    shortDemo.href = shortsSearch.toString();
+    shortDemo.target = '_blank';
+    shortDemo.rel = 'noopener noreferrer';
+    shortDemo.className = 'short-demo-link';
+    shortDemo.setAttribute('aria-label', `Find YouTube Shorts demonstrating ${exercise.name}`);
+    const play = document.createElement('span'); play.className = 'short-demo-play'; play.setAttribute('aria-hidden', 'true'); play.textContent = '▶';
+    const shortCopy = document.createElement('span'); shortCopy.className = 'short-demo-copy';
+    const shortLabel = document.createElement('small'); shortLabel.textContent = `YOUTUBE SHORTS · ${exercise.name}`;
+    const shortTitle = document.createElement('strong'); shortTitle.textContent = 'Watch a quick how-to';
+    shortCopy.append(shortLabel, shortTitle);
+    const shortArrow = document.createElement('span'); shortArrow.className = 'short-demo-arrow'; shortArrow.setAttribute('aria-hidden', 'true'); shortArrow.textContent = '↗';
+    shortDemo.append(play, shortCopy, shortArrow);
+    card.append(shortDemo);
     if (exercise.stopIf) {
       const stop = document.createElement('small');
       stop.className = 'caution-note';
