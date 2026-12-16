@@ -369,7 +369,7 @@ app.post('/api/recommend', signedIn, async (req, res) => {
 });
 
 if (!process.env.VERCEL && process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  app.listen(port, () => console.log(`RehabRise running at http://localhost:${port}`));
+  app.listen(port, () => console.log(`Joints and Giggles running at http://localhost:${port}`));
 }
 
 export { app };

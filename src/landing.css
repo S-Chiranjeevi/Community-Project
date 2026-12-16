@@ -45,9 +45,10 @@ body.landing-active .app-shell {
   align-items: center;
   gap: 10px;
   text-decoration: none;
-  font: 800 20px var(--serif);
-  letter-spacing: -0.9px;
+  font: 800 18px var(--serif);
+  letter-spacing: -0.6px;
   color: var(--ink);
+  white-space: nowrap;
 }
 
 .lp-links {

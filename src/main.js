@@ -54,7 +54,7 @@ window.addEventListener('beforeinstallprompt', (event) => {
 window.addEventListener('appinstalled', () => {
   installPromptEvent = null;
   refreshInstallButtons();
-  showToast('RehabRise was added to your device.');
+  showToast('Joints and Giggles was added to your device.');
 });
 for (const button of installButtons) button.addEventListener('click', async () => {
   if (installPromptEvent) {
@@ -62,7 +62,7 @@ for (const button of installButtons) button.addEventListener('click', async () =
     installPromptEvent = null;
     await promptEvent.prompt();
     const result = await promptEvent.userChoice;
-    if (result.outcome === 'accepted') showToast('RehabRise is being installed.');
+    if (result.outcome === 'accepted') showToast('Joints and Giggles is being installed.');
     refreshInstallButtons();
     return;
   }
