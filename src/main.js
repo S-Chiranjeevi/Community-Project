@@ -98,6 +98,9 @@ async function api(path, options = {}) {
 }
 
 let clerkInitError = null;
+let clerkInitPromise = null;
+let mountedAuthContainer = null;
+let authFallbackTimer = null;
 let threeScenes = null;
 
 function enterAppWorkspace(scrollToSelector = null) {
@@ -119,40 +122,103 @@ function showLandingPage() {
   window.scrollTo({ top: 0, behavior: 'instant' });
 }
 
-function openAuthModal(mode = 'sign-in') {
+function unmountCurrentAuth() {
+  clearTimeout(authFallbackTimer);
+  if (!clerk || !mountedAuthContainer) {
+    mountedAuthMode = null;
+    mountedAuthContainer = null;
+    return;
+  }
+  try {
+    if (mountedAuthMode === 'sign-in') clerk.unmountSignIn(mountedAuthContainer);
+    else if (mountedAuthMode === 'sign-up') clerk.unmountSignUp(mountedAuthContainer);
+    else if (mountedAuthMode === 'profile') clerk.unmountUserProfile(mountedAuthContainer);
+  } catch { /* Ignore cleanup error if already unmounted. */ }
+  mountedAuthMode = null;
+  mountedAuthContainer = null;
+}
+
+function showAuthFallback(messageText, { showClerkHosted = false } = {}) {
+  const mount = $('#authMount');
+  if (!mount) return;
+  const wrap = document.createElement('div');
+  wrap.className = 'auth-error';
+  wrap.style.marginTop = '12px';
+  const msg = document.createElement('p');
+  msg.style.margin = '0 0 12px';
+  msg.textContent = messageText;
+  wrap.append(msg);
+
+  const actions = document.createElement('div');
+  actions.style.display = 'flex';
+  actions.style.flexWrap = 'wrap';
+  actions.style.gap = '8px';
+
+  if (showClerkHosted && clerk) {
+    const hostedBtn = document.createElement('button');
+    hostedBtn.className = 'primary-button';
+    hostedBtn.type = 'button';
+    hostedBtn.textContent = 'Open Clerk Sign-In';
+    hostedBtn.addEventListener('click', () => {
+      $('#authDialog').close();
+      if (typeof clerk.openSignIn === 'function') clerk.openSignIn();
+      else if (typeof clerk.redirectToSignIn === 'function') clerk.redirectToSignIn();
+    });
+    actions.append(hostedBtn);
+  }
+
+  const labBtn = document.createElement('button');
+  labBtn.className = showClerkHosted ? 'secondary-button' : 'primary-button';
+  labBtn.type = 'button';
+  labBtn.style.padding = '10px 14px';
+  labBtn.textContent = 'Open On-Device Pose Lab →';
+  labBtn.addEventListener('click', () => {
+    $('#authDialog').close();
+    enterAppWorkspace('#session');
+  });
+  actions.append(labBtn);
+  wrap.append(actions);
+  mount.append(wrap);
+}
+
+async function openAuthModal(mode = 'sign-in') {
+  const dialog = $('#authDialog');
+  $('#closeAuth').hidden = false;
+  if (!dialog.open) dialog.showModal();
+
+  if (!clerk && !clerkInitError && clerkInitPromise) {
+    $('#authModes').hidden = false;
+    $('#authHint').hidden = true;
+    const mount = $('#authMount');
+    mount.replaceChildren();
+    const loading = document.createElement('p');
+    loading.className = 'notice';
+    loading.textContent = 'Loading secure sign-in…';
+    mount.append(loading);
+    await clerkInitPromise;
+  }
+
   if (clerkInitError) {
     $('#authModes').hidden = true;
     $('#authHint').hidden = true;
-    $('#closeAuth').hidden = false;
-    const mount = $('#authMount');
-    mount.replaceChildren();
-    const message = document.createElement('p');
-    message.className = 'auth-error';
-    message.textContent = `Secure sign-in is unavailable here (${clerkInitError.message}). You can still explore the 3D overview or open the On-Device Pose & Video Lab.`;
-    const labBtn = document.createElement('button');
-    labBtn.className = 'primary-button';
-    labBtn.type = 'button';
-    labBtn.textContent = 'Open On-Device Pose Lab →';
-    labBtn.addEventListener('click', () => {
-      $('#authDialog').close();
-      enterAppWorkspace('#session');
-    });
-    mount.append(message, labBtn);
-    if (!$('#authDialog').open) $('#authDialog').showModal();
+    $('#authMount').replaceChildren();
+    showAuthFallback(`Secure sign-in could not connect (${clerkInitError.message}). Make sure this domain is added to your Clerk allowed origins, or continue directly to the on-device pose lab.`);
     return;
   }
   if (!clerk) {
-    enterAppWorkspace();
-    showToast('Opened local workspace preview.');
+    $('#authModes').hidden = true;
+    $('#authHint').hidden = true;
+    $('#authMount').replaceChildren();
+    showAuthFallback('Running in local demo mode without Clerk keys — no login is required.');
     return;
   }
   if (clerk.isSignedIn) {
+    dialog.close();
     enterAppWorkspace();
     return;
   }
-  $('#closeAuth').hidden = false;
+  await new Promise((resolve) => requestAnimationFrame(resolve));
   mountAuthScreen(mode);
-  if (!$('#authDialog').open) $('#authDialog').showModal();
 }
 
 async function initializeClerk() {
@@ -234,17 +300,22 @@ function updateAuthUI(state) {
     $('#closeAuth').hidden = false;
     $('#userButton').innerHTML = '<span class="avatar">?</span><span><strong>Guest</strong><small>Sign in to save your profile</small></span>';
     $('#recommendationResult').innerHTML = '<div class="empty-recommendation">Sign in and save your profile to get started.</div>';
-    mountAuthScreen('sign-in');
+    if ($('#authDialog').open) {
+      mountAuthScreen('sign-in');
+    } else {
+      unmountCurrentAuth();
+      $('#authMount')?.replaceChildren();
+    }
   }
 }
 $('#authButton').addEventListener('click', () => {
   if (!clerk) { openAuthModal('sign-in'); return; }
+  if (!$('#authDialog').open) $('#authDialog').showModal();
   if (clerk.isSignedIn) {
     mountAuthScreen('profile');
   } else {
     mountAuthScreen('sign-in');
   }
-  if (!$('#authDialog').open) $('#authDialog').showModal();
 });
 function mountAuthScreen(mode) {
   if (!clerk) return;
@@ -257,20 +328,41 @@ function mountAuthScreen(mode) {
     button.classList.toggle('active', selected);
     button.setAttribute('aria-pressed', String(selected));
   }
-  if (mountedAuthMode === 'sign-in') clerk.unmountSignIn(mount);
-  if (mountedAuthMode === 'sign-up') clerk.unmountSignUp(mount);
-  if (mountedAuthMode === 'profile') clerk.unmountUserProfile(mount);
+  if (mountedAuthMode === mode && mountedAuthContainer && mountedAuthContainer.offsetHeight > 40) {
+    return;
+  }
+  unmountCurrentAuth();
   mount.replaceChildren();
-  if (mode === 'profile') clerk.mountUserProfile(mount);
-  else if (mode === 'sign-up') clerk.mountSignUp(mount);
-  else clerk.mountSignIn(mount);
+  const slot = document.createElement('div');
+  mount.append(slot);
+  mountedAuthContainer = slot;
   mountedAuthMode = mode;
+
+  try {
+    if (mode === 'profile') clerk.mountUserProfile(slot);
+    else if (mode === 'sign-up') clerk.mountSignUp(slot);
+    else clerk.mountSignIn(slot);
+  } catch (err) {
+    console.error('Clerk mount failed:', err);
+    showAuthFallback(`Could not render Clerk ${mode} form (${err.message}).`, { showClerkHosted: true });
+    return;
+  }
+
+  authFallbackTimer = setTimeout(() => {
+    if ($('#authDialog').open && slot.isConnected && slot.offsetHeight < 40 && !mount.querySelector('.auth-error')) {
+      showAuthFallback(
+        'The embedded Clerk form did not render (this usually happens if the deployed URL is not added to your Clerk instance allowed origins).',
+        { showClerkHosted: true }
+      );
+    }
+  }, 1800);
 }
 $('#authModes').addEventListener('click', (event) => {
   const button = event.target.closest('[data-auth-mode]');
   if (button) mountAuthScreen(button.dataset.authMode);
 });
 $('#closeAuth').addEventListener('click', () => $('#authDialog').close());
+$('#authDialog').addEventListener('close', unmountCurrentAuth);
 $('#authDialog').addEventListener('cancel', (event) => {
   if (document.body.classList.contains('auth-required')) event.preventDefault();
 });
@@ -850,7 +942,7 @@ window.addEventListener('beforeunload', () => {
   $('#backToLandingBtn')?.addEventListener('click', showLandingPage);
 })();
 
-initializeClerk().catch((error) => {
+clerkInitPromise = initializeClerk().catch((error) => {
   console.warn('Clerk initialization skipped/failed:', error);
   clerkInitError = error;
   $('#authButton').textContent = 'Sign in unavailable';
