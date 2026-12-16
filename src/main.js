@@ -1,5 +1,7 @@
 import './landing.css';
 import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
+import { OnnxFormCoach } from './onnxCoach.js';
+import { EXERCISE_CATALOG } from './formCoach.js';
 import { extractKinematicFeatures, classifyExercise } from './kinematics/classifier.js';
 import { computeClinicalMetrics } from './kinematics/metrics.js';
 
@@ -7,6 +9,8 @@ const $ = (selector) => document.querySelector(selector);
 const toast = $('#toast');
 let toastTimeout;
 let clerk;
+let clerkConfigured = false;
+let currentCheckin = '';
 let mountedAuthMode = null;
 let lastAuthenticatedUserId = null;
 let cameraStream;
@@ -18,6 +22,8 @@ let raised = false;
 let neckNeutralTurn = null;
 let shoulderNeutralLift = null;
 let lastCueAt = 0;
+const onnxCoach = new OnnxFormCoach();
+let activeHighlightJoints = new Set();
 let kinematicFrames = [];
 const ANALYSIS_HISTORY_KEY = 'rehabrise.analysis-history.v1';
 const POSE_CONNECTIONS = [
@@ -79,12 +85,13 @@ function setStatus(message, kind = 'info') {
 }
 function authToken() { return clerk?.session?.getToken(); }
 async function api(path, options = {}) {
-  const token = await authToken();
-  if (!token) throw new Error('Please sign in first.');
-  const response = await fetch(path, {
-    ...options,
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}`, ...(options.headers || {}) }
-  });
+  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
+  if (clerkConfigured) {
+    const token = await authToken();
+    if (!token) throw new Error('Please sign in first.');
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const response = await fetch(path, { ...options, headers });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || `Request failed (${response.status}).`);
   return data;
@@ -154,11 +161,18 @@ async function initializeClerk() {
   if (!configResponse.ok || !contentType.includes('application/json')) {
     throw new Error('The server API is missing from this deployment. Check that the Vercel build includes the API functions and server environment variables.');
   }
-  const { clerkPublishableKey } = await configResponse.json();
+  const { clerkPublishableKey, geminiConfigured } = await configResponse.json();
+  clerkConfigured = Boolean(clerkPublishableKey);
+  if (!geminiConfigured) {
+    $('#recommendationResult').innerHTML = '<div class="empty-recommendation">Add your GEMINI_API_KEY to .env and restart the server to generate personalized plans.</div>';
+  }
   if (!clerkPublishableKey) {
     document.body.classList.remove('auth-required');
-    $('#authButton').textContent = 'Add Clerk keys';
-    $('#signInNotice').textContent = 'Add your Clerk keys to the local .env file, restart the app, then sign in. Use fictional details for this student demo.';
+    $('#profileForm').hidden = false;
+    $('#signInNotice').textContent = 'Running in local demo mode without Clerk keys. Save a fictional profile below to test personalized suggestions.';
+    $('#authButton').textContent = 'Local demo';
+    $('#userButton').innerHTML = '<span class="avatar">☺</span><span><strong>Local demo</strong><small>Profile stored in server session</small></span>';
+    await loadProfile().catch(() => {});
     return;
   }
   const frontendApi = atob(clerkPublishableKey.split('_')[2]).replace(/\$$/, '');
@@ -312,7 +326,14 @@ $('#recommendForm').addEventListener('submit', async (event) => {
   button.textContent = 'Preparing suggestions…';
   $('#recommendationResult').innerHTML = '<div class="empty-recommendation">Reviewing your saved movement profile…</div>';
   try {
-    const data = await api('/api/recommend', { method: 'POST', body: JSON.stringify({ requirements: form.elements.requirements.value.trim(), consentToGemini: true }) });
+    const data = await api('/api/recommend', {
+      method: 'POST',
+      body: JSON.stringify({
+        requirements: form.elements.requirements.value.trim(),
+        consentToGemini: true,
+        dailyCheckin: currentCheckin,
+      }),
+    });
     renderRecommendations(data);
   } catch (error) {
     $('#recommendationResult').innerHTML = `<div class="empty-recommendation error-message"></div>`;
@@ -333,42 +354,90 @@ function renderRecommendations(data) {
     const card = document.createElement('article'); card.className = 'suggestion-item';
     const title = document.createElement('strong'); title.textContent = exercise.name;
     const reason = document.createElement('p'); reason.textContent = exercise.reason;
-    const cue = document.createElement('small'); cue.textContent = `${exercise.durationMinutes} min · ${exercise.cue}`;
-    card.append(title, reason, cue); root.append(card);
+    const cue = document.createElement('small');
+    const repsPart = exercise.suggestedReps ? ` · ${exercise.suggestedReps}` : '';
+    cue.textContent = `${exercise.durationMinutes} min${repsPart} · ${exercise.cue}`;
+    card.append(title, reason, cue);
+    if (exercise.stopIf) {
+      const stop = document.createElement('small');
+      stop.className = 'caution-note';
+      stop.textContent = `Stop if: ${exercise.stopIf}`;
+      card.append(stop);
+    }
+    if (exercise.liveMode) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'track-btn';
+      btn.textContent = 'Practice with live AI form coach →';
+      btn.addEventListener('click', () => {
+        const select = $('#liveExercise');
+        if ([...select.options].some((o) => o.value === exercise.liveMode)) {
+          select.value = exercise.liveMode;
+          select.dispatchEvent(new Event('change'));
+        }
+        $('#session')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      card.append(btn);
+    }
+    root.append(card);
   }
   for (const cautionText of data.cautions || []) { const caution = document.createElement('p'); caution.className = 'caution-note'; caution.textContent = `• ${cautionText}`; root.append(caution); }
   if (!data.exercises?.length && !data.needsClinicianReview) { const none = document.createElement('p'); none.className = 'caution-note'; none.textContent = 'No suitable movements were returned. Try a physiotherapist reviewed plan.'; root.append(none); }
 }
 
 const feedbackMessages = {
-  'auto-kinematic': 'Perform squat, forward lunge, single-leg balance, or wall walk. Auto-classification & clinical metrics update every second.',
+  auto: 'Perform any exercise (squat, lunge, curl, raise, shoulder press, row, push-up, sit-up, jumping jack, leg lift). AI recognizes it automatically.',
   'shoulder-rolls': 'Gently lift both shoulders, then relax them to complete one rep. This camera estimate does not measure circular shoulder rolls.',
   'neck-range': 'Turn your head gently to either side, then return to your comfortable center position to complete one rep.'
 };
+function renderFormCues(cues = []) {
+  const list = $('#formCues');
+  if (!list) return;
+  if (!cues.length) {
+    list.hidden = true;
+    list.replaceChildren();
+    return;
+  }
+  list.replaceChildren();
+  for (const text of cues) {
+    const li = document.createElement('li');
+    li.textContent = text;
+    list.append(li);
+  }
+  list.hidden = false;
+}
 function updateMovementMetrics() {
   const mode = $('#liveExercise').value;
-  const autoMode = mode === 'auto-kinematic';
-  const armRaise = mode === 'seated-arm-raise';
-  const shoulderCheck = mode === 'shoulder-rolls';
-  $('#shoulderMetricCell').hidden = mode === 'neck-range' || autoMode;
-  $('#elbowMetricCell').hidden = !armRaise;
-  $('#neckMetricCell').hidden = mode !== 'neck-range';
-  $('#kinematicMetricsRow').hidden = !autoMode;
-  // Repetition counting is supported for each listed movement.
-  $('#repMetricCell').hidden = false;
-  $('#shoulderMetricCell').firstChild.textContent = shoulderCheck ? 'Shoulder level ' : 'Shoulder raise ';
-  $('#neckMetricCell').firstChild.textContent = 'Head turn / tilt ';
+  if (mode === 'neck-range') {
+    $('#detectedMetricCell').firstChild.textContent = 'Mode ';
+    $('#detectedMetric').textContent = 'Head turns';
+    $('#formMetricCell').firstChild.textContent = 'Head tilt ';
+    $('#angleMetricCell').firstChild.textContent = 'Head turn / tilt ';
+  } else if (mode === 'shoulder-rolls') {
+    $('#detectedMetricCell').firstChild.textContent = 'Mode ';
+    $('#detectedMetric').textContent = 'Shoulder lifts';
+    $('#formMetricCell').firstChild.textContent = 'Shoulder level ';
+    $('#angleMetricCell').firstChild.textContent = 'Shoulder lift ';
+  } else {
+    $('#detectedMetricCell').firstChild.textContent = 'Detected ';
+    $('#formMetricCell').firstChild.textContent = 'Form score ';
+    $('#angleMetricCell').firstChild.textContent = 'Joint angles ';
+    $('#detectedMetric').textContent = EXERCISE_CATALOG[mode]?.label || 'Auto-detect';
+  }
+  $('#formMetric').textContent = '—';
+  $('#angleMetric').textContent = '—';
 }
 updateMovementMetrics();
 $('#liveExercise').addEventListener('change', () => {
   repCount = 0; raised = false; neckNeutralTurn = null; shoulderNeutralLift = null; kinematicFrames = [];
+  activeHighlightJoints = new Set();
+  onnxCoach.reset();
   $('#repMetric').textContent = '0';
-  $('#detectedExerciseMetric').textContent = '—';
-  $('#romMetric').textContent = '—';
-  $('#symmetryMetric').textContent = '—';
-  $('#smoothnessMetric').textContent = '—';
+  renderFormCues([]);
   updateMovementMetrics();
-  setStatus(feedbackMessages[$('#liveExercise').value] || 'Sit comfortably. Raise slowly only within your comfortable range.');
+  const mode = $('#liveExercise').value;
+  const cat = EXERCISE_CATALOG[mode];
+  setStatus(feedbackMessages[mode] || (cat ? `${cat.label}: ${cat.cue}` : 'Move slowly within your comfortable range.'));
 });
 $('#cameraButton').addEventListener('click', async () => {
   if (cameraStream) { stopCamera(); return; }
@@ -378,8 +447,8 @@ $('#cameraButton').addEventListener('click', async () => {
     const video = $('#cameraVideo'); video.classList.remove('uploaded-video'); video.src = ''; video.srcObject = cameraStream; video.hidden = false; await video.play();
     $('#cameraPlaceholder').hidden = true; $('#cameraStatus').textContent = 'Camera preview on · local processing';
     $('#cameraButton').classList.add('camera-on'); $('#cameraButton').innerHTML = '<span>◉</span> Stop camera';
-    $('#poseBadge').classList.add('live'); $('#poseBadge').querySelector('span:last-child').textContent = 'Starting pose model…';
-    setStatus('Loading the 3D pose model for on-device movement estimates…');
+    $('#poseBadge').classList.add('live'); $('#poseBadge').querySelector('span:last-child').textContent = 'Starting AI models…';
+    setStatus('Loading 3D pose tracking and on-device ONNX form assessment model…');
     await startPoseModel();
   } catch (error) {
     stopCamera();
@@ -392,10 +461,16 @@ async function startPoseModel() {
     baseOptions: { modelAssetPath: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task' },
     runningMode: 'VIDEO', numPoses: 1, minPoseDetectionConfidence: 0.55, minPosePresenceConfidence: 0.55, minTrackingConfidence: 0.5
   };
-  try { poseLandmarker = await PoseLandmarker.createFromOptions(vision, { ...options, baseOptions: { ...options.baseOptions, delegate: 'GPU' } }); }
-  catch { poseLandmarker = await PoseLandmarker.createFromOptions(vision, options); }
-  $('#poseBadge').querySelector('span:last-child').textContent = 'On device pose tracking';
-  setStatus('Keep your face, shoulders, elbows, wrists, and hips in view. Estimates are experimental; stop if anything hurts.');
+  const posePromise = PoseLandmarker.createFromOptions(vision, { ...options, baseOptions: { ...options.baseOptions, delegate: 'GPU' } })
+    .catch(() => PoseLandmarker.createFromOptions(vision, options));
+  const [landmarker] = await Promise.all([
+    posePromise,
+    onnxCoach.init().catch((err) => { console.warn('ONNX form model init failed:', err); })
+  ]);
+  poseLandmarker = landmarker;
+  onnxCoach.reset();
+  $('#poseBadge').querySelector('span:last-child').textContent = onnxCoach.session ? 'On-device 3D + AI form coach' : 'On-device pose tracking';
+  setStatus('Keep your upper body (and legs for standing moves) in view. AI cues stay on-device; stop if anything hurts.');
   predictFrame();
 }
 function predictFrame() {
@@ -437,20 +512,24 @@ function drawPose(landmarks, mirror = true) {
 
   ctx.save();
   if (mirror) { ctx.translate(width, 0); ctx.scale(-1, 1); }
-  ctx.lineWidth = 2.5; ctx.strokeStyle = '#b5e388'; ctx.fillStyle = '#f5fff0';
+  ctx.lineWidth = 2.5;
   for (const [a, b] of POSE_CONNECTIONS) {
     if ((landmarks[a]?.visibility ?? 0) < 0.45 || (landmarks[b]?.visibility ?? 0) < 0.45) continue;
+    const warn = activeHighlightJoints.has(a) || activeHighlightJoints.has(b);
+    ctx.strokeStyle = warn ? '#f29e4c' : '#b5e388';
     ctx.beginPath();
     ctx.moveTo(offsetX + landmarks[a].x * drawW, offsetY + landmarks[a].y * drawH);
     ctx.lineTo(offsetX + landmarks[b].x * drawW, offsetY + landmarks[b].y * drawH);
     ctx.stroke();
   }
-  for (const point of landmarks) {
-    if ((point.visibility ?? 0) < 0.45) continue;
+  landmarks.forEach((point, idx) => {
+    if ((point.visibility ?? 0) < 0.45) return;
+    const warn = activeHighlightJoints.has(idx);
+    ctx.fillStyle = warn ? '#ffb469' : '#f5fff0';
     ctx.beginPath();
-    ctx.arc(offsetX + point.x * drawW, offsetY + point.y * drawH, 3, 0, Math.PI * 2);
+    ctx.arc(offsetX + point.x * drawW, offsetY + point.y * drawH, warn ? 4.5 : 3, 0, Math.PI * 2);
     ctx.fill();
-  }
+  });
   ctx.restore();
 }
 function processPose(points, worldPoints) {
@@ -475,36 +554,20 @@ function processPose(points, worldPoints) {
   }
   const required = mode === 'neck-range' ? [0, 7, 8, 11, 12]
     : mode === 'shoulder-rolls' ? [11, 12, 23, 24]
-      : [11, 12, 13, 14, 15, 16, 23, 24];
-  const visible = required.filter((i) => (points[i]?.visibility ?? 0) > 0.55).length / required.length;
+      : [11, 12, 13, 14, 15, 16];
+  const visible = required.filter((i) => (points[i]?.visibility ?? 0) > 0.5).length / required.length;
   $('#visibilityMetric').textContent = `${Math.round(visible * 100)}%`;
   if (visible < 0.6) {
     const guidance = mode === 'neck-range' ? 'Keep your face and both shoulders in view.'
       : mode === 'shoulder-rolls' ? 'Keep both shoulders and hips in view.'
-        : 'Keep both shoulders, elbows, wrists, and hips in view.';
+        : 'Keep your shoulders, elbows, and wrists in view.';
     setStatus(`${guidance} Move into a brighter, wider camera view.`); return;
   }
-  const worldReady = worldPoints.length > 24;
-  const sides = [
-    { name: 'L', shoulder: 11, elbow: 13, wrist: 15, hip: 23 },
-    { name: 'R', shoulder: 12, elbow: 14, wrist: 16, hip: 24 }
-  ].map((side) => {
-    const shoulderVisible = [side.shoulder, side.elbow, side.hip].every((i) => (points[i]?.visibility ?? 0) > 0.45);
-    const elbowVisible = [side.shoulder, side.elbow, side.wrist].every((i) => (points[i]?.visibility ?? 0) > 0.45);
-    return {
-      name: side.name,
-      shoulder: shoulderVisible && worldReady ? jointAngle3D(worldPoints[side.hip], worldPoints[side.shoulder], worldPoints[side.elbow]) : null,
-      elbow: elbowVisible && worldReady ? 180 - jointAngle3D(worldPoints[side.shoulder], worldPoints[side.elbow], worldPoints[side.wrist]) : null
-    };
-  });
-  const shoulders = sides.filter((side) => side.shoulder !== null);
-  const elbows = sides.filter((side) => side.elbow !== null);
-  $('#shoulderMetric').textContent = formatSideAngles(shoulders, 'shoulder');
-  $('#elbowMetric').textContent = formatSideAngles(elbows, 'elbow');
-  const head = estimateHeadTurn(points);
-  $('#neckMetric').textContent = head ? `${head.turn > 0 ? '+' : ''}${head.turn}° / ${head.tilt > 0 ? '+' : ''}${head.tilt}°` : '—';
 
   if (mode === 'neck-range') {
+    const head = estimateHeadTurn(points);
+    $('#angleMetric').textContent = head ? `${head.turn > 0 ? '+' : ''}${head.turn}° / ${head.tilt > 0 ? '+' : ''}${head.tilt}°` : '—';
+    $('#formMetric').textContent = head ? `${Math.abs(head.tilt)}°` : '—';
     if (!head) { setStatus('Keep your face and both shoulders in view to estimate head movement.'); return; }
     if (neckNeutralTurn === null) neckNeutralTurn = head.turn;
     const turnFromNeutral = Math.abs(head.turn - neckNeutralTurn);
@@ -518,9 +581,10 @@ function processPose(points, worldPoints) {
   if (mode === 'shoulder-rolls') {
     const tilt = estimateShoulderTilt(points);
     if (tilt === null) { setStatus(feedbackMessages[mode]); return; }
-    $('#shoulderMetric').textContent = `${tilt > 0 ? '+' : ''}${Math.round(tilt)}°`;
+    $('#formMetric').textContent = `${tilt > 0 ? '+' : ''}${Math.round(tilt)}°`;
     const lift = estimateShoulderLift(points);
     if (lift === null) { setStatus('Keep both shoulders and hips in view to count shoulder lifts.'); return; }
+    $('#angleMetric').textContent = `${Math.round(lift * 100)}%`;
     if (shoulderNeutralLift === null) shoulderNeutralLift = lift;
     if (lift > shoulderNeutralLift + 0.02 && !raised) { repCount += 1; raised = true; $('#repMetric').textContent = String(repCount); }
     if (lift < shoulderNeutralLift + 0.01 && raised) raised = false;
@@ -529,33 +593,36 @@ function processPose(points, worldPoints) {
     else setStatus('Gently lift both shoulders, then relax. Stop if this causes discomfort.', 'info');
     return;
   }
-  if (worldPoints.length < 25) { setStatus('The 3D pose landmarks are unavailable for arm-raise measurement.'); return; }
-  if (!shoulders.length) { setStatus('Bring a shoulder, elbow, and hip into view.'); return; }
-  const angle = Math.max(...shoulders.map((side) => side.shoulder));
-  const elbowAngles = elbows.map((side) => side.elbow);
-  const elbowDifference = elbowAngles.length > 1 ? Math.abs(elbowAngles[0] - elbowAngles[1]) : 0;
-  // A wide hysteresis band allows a comfortable partial raise and avoids
-  // requiring the arm to return to exactly the starting angle.
-  if (angle > 20 && !raised) { repCount += 1; raised = true; $('#repMetric').textContent = String(repCount); }
-  if (angle < 14 && raised) raised = false;
-  if (performance.now() - lastCueAt < 900) return;
-  lastCueAt = performance.now();
-  if (elbowDifference > 30) setStatus('Your elbows are bending differently. Try a slow, comfortable, balanced movement.', 'info');
-  else if (raised) setStatus('Arm raise counted. Lower slowly to reset for the next rep, staying comfortable.', 'success');
-  else if (angle >= 120) setStatus('That is a large shoulder raise estimate. Keep the range easy and stop before discomfort.', 'warning');
-  else setStatus('When ready, raise slowly only as far as feels comfortable.', 'info');
-}
-function formatSideAngles(sides, field) {
-  if (!sides.length) return '—';
-  return sides.map((side) => `${side.name} ${Math.round(side[field])}°`).join(' · ');
-}
-function jointAngle3D(a, b, c) {
-  const vector = (p) => [p.x - b.x, p.y - b.y, p.z - b.z];
-  const v1 = vector(a), v2 = vector(c);
-  const dot = v1[0] * v2[0] + v1[1] * v2[1];
-  const dot3D = dot + v1[2] * v2[2];
-  const den = Math.hypot(...v1) * Math.hypot(...v2) || 1;
-  return Math.acos(Math.max(-1, Math.min(1, dot3D / den))) * (180 / Math.PI);
+
+  if (worldPoints.length < 25) { setStatus('3D pose landmarks are unavailable for movement analysis.'); return; }
+  onnxCoach.processFrame(worldPoints, points, performance.now(), mode).then((res) => {
+    if (!res?.hasPose) return;
+    const { kin, repCompleted, repCount: aiReps, assessment } = res;
+    if (repCompleted) {
+      repCount = aiReps;
+      $('#repMetric').textContent = String(repCount);
+    }
+    const isLowerEx = assessment && ['squat', 'forward_lunge', 'side_lunge', 'high_knee_march', 'sit_to_stand', 'straight_leg_raise', 'leg_abduction', 'side_tap', 'situps', 'jumping_jacks'].includes(assessment.exercise);
+    $('#angleMetric').textContent = isLowerEx
+      ? `Kn ${Math.round(Math.min(kin.lKn, kin.rKn))}° · Sp ${Math.round(kin.spineTilt)}°`
+      : `Sh ${Math.round(kin.shMax)}° · El ${Math.round(Math.min(kin.lEl, kin.rEl))}°`;
+
+    if (assessment) {
+      const confPct = Math.round(assessment.confidence * 100);
+      $('#detectedMetric').textContent = assessment.isRest
+        ? 'At rest'
+        : (mode === 'auto' ? `${assessment.label} (${confPct}%)` : assessment.label);
+      $('#formMetric').textContent = assessment.isRest
+        ? 'Ready'
+        : `${assessment.formScore}% · ${assessment.needsCorrection ? 'Fix' : 'Good'}`;
+      activeHighlightJoints = assessment.highlightJoints || new Set();
+      if (repCompleted || performance.now() - lastCueAt > 750) {
+        lastCueAt = performance.now();
+        setStatus(assessment.summary, assessment.kind);
+        renderFormCues(assessment.cues);
+      }
+    }
+  }).catch(() => {});
 }
 function estimateHeadTurn(points) {
   if (![0, 7, 8, 11, 12].every((i) => (points[i]?.visibility ?? 0) > 0.45)) return null;
@@ -585,17 +652,23 @@ function stopCamera() {
   poseLandmarker?.close(); poseLandmarker = null;
   cameraStream?.getTracks().forEach((track) => track.stop()); cameraStream = null;
   raised = false; neckNeutralTurn = null; shoulderNeutralLift = null;
+  activeHighlightJoints = new Set();
+  onnxCoach.reset();
+  renderFormCues([]);
   $('#cameraVideo').srcObject = null; $('#cameraVideo').src = ''; $('#cameraVideo').classList.remove('uploaded-video'); $('#cameraVideo').hidden = true; $('#cameraPlaceholder').hidden = false;
   const canvas = $('#poseCanvas'); canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
   $('#cameraButton').classList.remove('camera-on'); $('#cameraButton').innerHTML = '<span>⌾</span> Start camera';
   $('#cameraStatus').textContent = 'Camera is off'; $('#poseBadge').classList.remove('live'); $('#poseBadge').querySelector('span:last-child').textContent = 'Camera off';
-  $('#visibilityMetric').textContent = '—'; $('#shoulderMetric').textContent = '—'; $('#elbowMetric').textContent = '—'; $('#neckMetric').textContent = '—';
+  $('#visibilityMetric').textContent = '—';
+  updateMovementMetrics();
 }
 
 const moodAdvice = { Tight: 'Take it extra gently or rest. Don’t exercise through pain.', Okay: 'Go slowly, stay comfortable, and pause if anything feels unusual.', Good: 'Keep your movement steady and within a comfortable range.', Great: 'Build gradually. You can always take a break.' };
 document.querySelectorAll('.mood-option').forEach((button) => button.addEventListener('click', () => {
   document.querySelectorAll('.mood-option').forEach((option) => option.classList.remove('active'));
-  button.classList.add('active'); $('#checkinResult').textContent = moodAdvice[button.dataset.mood];
+  button.classList.add('active');
+  currentCheckin = button.dataset.mood || '';
+  $('#checkinResult').textContent = moodAdvice[button.dataset.mood];
   if (button.dataset.mood === 'Tight') setStatus('You reported feeling tight. Consider resting; don’t push through discomfort.', 'warning');
 }));
 $('.today-label').textContent = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
@@ -794,10 +867,9 @@ const EXERCISE_DISPLAY = {
 
 function renderKinematicReport(pred, metrics, sourceLabel) {
   latestReportData = { pred, metrics, sourceLabel, generatedAt: new Date().toISOString() };
-  $('#detectedExerciseMetric').textContent = `${pred.displayName} (${Math.round(pred.confidence * 100)}%)`;
-  $('#romMetric').textContent = `${metrics.primaryRom}°`;
-  $('#symmetryMetric').textContent = `${metrics.symmetry}%`;
-  $('#smoothnessMetric').textContent = `${metrics.smoothness}`;
+  if ($('#detectedMetric')) $('#detectedMetric').textContent = `${pred.displayName} (${Math.round(pred.confidence * 100)}%)`;
+  if ($('#formMetric')) $('#formMetric').textContent = `${metrics.smoothness} / 100`;
+  if ($('#angleMetric')) $('#angleMetric').textContent = `${metrics.primaryRom}° ROM`;
   $('#repMetric').textContent = String(metrics.reps);
 
   $('#kinematicReportPanel').hidden = false;
@@ -891,7 +963,7 @@ $('#videoUpload')?.addEventListener('change', async (event) => {
   const file = event.target.files?.[0];
   if (!file) return;
   if (cameraStream) stopCamera();
-  $('#liveExercise').value = 'auto-kinematic';
+  $('#liveExercise').value = 'auto';
   updateMovementMetrics();
 
   const uploadLabel = $('#uploadButtonLabel');
