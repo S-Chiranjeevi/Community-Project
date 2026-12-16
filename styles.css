@@ -87,3 +87,70 @@ body.auth-required .app-shell,body.auth-required .toast{display:none}body.auth-r
 .auth-dialog.is-profile .dialog-close{right:14px;top:14px;z-index:5;width:32px;height:32px;border-radius:50%;display:grid;place-items:center;background:rgba(255,255,255,.92);border:1px solid #e6eae3;font-size:20px;line-height:1}
 .auth-dialog.is-profile #authMount,.auth-dialog.is-profile #authMount>div,.auth-dialog.is-profile .cl-rootBox,.auth-dialog.is-profile .cl-cardBox{width:100%!important;max-width:100%!important;box-shadow:none!important}
 .short-demo-link{display:flex;align-items:center;gap:10px;min-height:58px;margin-top:10px;padding:9px 11px;border:1px solid #f0d9d6;border-radius:11px;background:linear-gradient(110deg,#fff8f6,#fffdfb);color:#513f3d;text-decoration:none;transition:border-color .18s,background .18s,transform .18s}.short-demo-link:hover{border-color:#e8aaa4;background:#fff4f1;transform:translateY(-1px)}.short-demo-link:focus-visible{outline:3px solid #d7867b;outline-offset:2px}.short-demo-play{width:34px;height:34px;flex:none;display:grid;place-items:center;border-radius:10px;background:#fbe7e4;color:#c83232;font-size:13px;padding-left:2px}.short-demo-copy{display:grid;gap:3px;min-width:0}.short-demo-copy small{font-size:8px;line-height:1.3;letter-spacing:.65px;color:#a66d67;overflow-wrap:anywhere}.short-demo-copy strong{font-size:10px;color:#584440}.short-demo-arrow{margin-left:auto;flex:none;color:#bd625a;font-size:15px}@media(max-width:600px){.short-demo-link{min-height:60px;padding:10px 12px}.short-demo-copy small{font-size:9px}.short-demo-copy strong{font-size:12px}}
+/* Larger, clearer dashboard type with less cramped helper text. */
+body{font-size:16px}
+.brand{font-size:18px}
+.side-label{font-size:11px}
+.nav-link{font-size:15px}
+.therapist-card strong,.profile-button strong{font-size:13px}
+.therapist-card p,.profile-button small{font-size:11px}
+.breadcrumb,.today-label{font-size:13px}
+.help-button{font-size:12px;padding:9px 14px}
+.eyebrow{font-size:11px;letter-spacing:1.2px}
+.welcome-row h1{font-size:clamp(30px,2.4vw,38px)}
+.welcome-copy{font-size:15px;line-height:1.5}
+.streak-chip strong{font-size:12px}
+.streak-chip small{font-size:11px}
+.profile-panel h3,.card-heading h3{font-size:22px}
+.profile-intro,.recommend-copy{font-size:14px;line-height:1.55}
+.notice{font-size:13px;line-height:1.5}
+.secure-chip{font-size:11px;padding:8px 12px}
+.field>span,.field legend{font-size:13px}
+.field input:not([type=checkbox]),.field textarea,.field select{font-size:14px;padding:12px}
+.field textarea{min-height:56px}
+.joint-options span{font-size:12px;padding:9px 13px}
+.form-actions{gap:14px}
+.form-status{font-size:12px}
+.primary-button{font-size:13px;padding:12px 17px}
+.session-heading h2{font-size:27px}
+.session-heading p,.session-bottom{font-size:13px}
+.pill{font-size:10px}
+.privacy-note{font-size:11px;line-height:1.5}
+.live-feedback{font-size:13px;line-height:1.55}
+.coach-label{font-size:10px}
+.coach-footer p,.camera-caption{font-size:12px;line-height:1.5}
+.metric-row span{font-size:10px}
+.metric-row b{font-size:13px}
+.exercise-select label{font-size:12px}
+.exercise-select select{font-size:12px}
+.checkin-copy,.checkin-result{font-size:12px;line-height:1.45}
+.mood-option small{font-size:10px}
+.suggestion-item strong{font-size:14px}
+.suggestion-item p{font-size:13px;line-height:1.5}
+.suggestion-item small,.caution-note,.empty-recommendation,.review-banner,.recommend-summary{font-size:12px;line-height:1.5}
+.consent-line{font-size:12px;line-height:1.45}
+.track-btn{font-size:12px}
+.form-cues{font-size:12px;line-height:1.5}
+.kinematic-stat span,.history-note,.history-empty{font-size:12px}
+.kinematic-stat strong{font-size:18px}
+.prob-row{font-size:12px}
+.short-demo-copy small{font-size:10px}
+.short-demo-copy strong{font-size:13px}
+.page-footer{font-size:11px}
+@media(max-width:760px){
+  .main-content{padding-left:16px;padding-right:16px}
+  .welcome-row h1{font-size:clamp(26px,5vw,32px)}
+  .profile-panel h3,.card-heading h3{font-size:20px}
+}
+@media(max-width:600px){
+  .sidebar .nav-link,.sidebar #backToLandingBtn{font-size:9px}
+  .sidebar .nav-icon{font-size:18px}
+  .main-content{padding-left:14px;padding-right:14px;padding-bottom:calc(88px + env(safe-area-inset-bottom))}
+  .top-actions .install-app-button{font-size:11px;padding:8px 11px}
+  .field input:not([type=checkbox]),.field textarea,.field select,.exercise-select select{font-size:16px;min-height:48px;padding:12px}
+  .field>span,.field legend,.exercise-select label{font-size:14px}
+  .live-feedback{font-size:13px}
+  .session-heading h2{font-size:24px}
+  .primary-button,.session-actions .primary-button,.session-actions .upload-button{min-height:48px;font-size:13px}
+}
+@media(max-width:360px){.sidebar .nav-link,.sidebar #backToLandingBtn{font-size:8px}}
